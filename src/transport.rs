@@ -1,0 +1,110 @@
+//! The upstream a [`Pool`] manages.
+//!
+//! [`Pool`]: crate::Pool
+
+use std::hash::Hash;
+
+/// The thing whose subscriptions are being reference-counted.
+///
+/// One implementation covers one upstream: an MQTT client, a UPnP/GENA event
+/// subscriber, a Postgres `LISTEN` connection, a `notify` watcher, a Phoenix
+/// socket. The pool never looks at the data a subscription produces — only at
+/// whether the subscription should exist.
+///
+/// # Contract
+///
+/// Implementations must satisfy three things. The pool guarantees the first two
+/// hold from its side; the third is yours.
+///
+/// 1. **Strict alternation per key.** The pool calls `subscribe(k)` only when
+///    `k` is not subscribed, and `unsubscribe(k)` only when it is. You will
+///    never see two `subscribe` calls for a key without an intervening
+///    `unsubscribe`. (This matters: GENA `SUBSCRIBE` and MQTT `SUBSCRIBE` are
+///    not idempotent — a duplicate creates a second server-side subscription
+///    that nothing will ever tear down.)
+/// 2. **Serialized per pool.** Both methods are invoked while the pool's
+///    internal lock is held, so calls never overlap for *any* key, and the
+///    ordering of `subscribe`/`unsubscribe` can never invert.
+/// 3. **Neither method may re-enter its own pool, and neither may panic.**
+///    Re-entry deadlocks (the lock is not reentrant). A panic in `unsubscribe`
+///    unwinds through `Drop` or through the timer thread; neither has anywhere
+///    useful to put it.
+///
+/// # Keep them cheap
+///
+/// Because the pool's lock is held across these calls, a `subscribe` that
+/// blocks on network I/O stalls leases for *unrelated* keys. The intended
+/// pattern — and what the implementation this crate was extracted from does —
+/// is to enqueue onto your own worker channel and return immediately:
+///
+/// ```
+/// # use std::sync::mpsc::Sender;
+/// # use sublease::Transport;
+/// enum Command { Subscribe(String), Unsubscribe(String) }
+///
+/// struct Queued(Sender<Command>);
+///
+/// impl Transport for Queued {
+///     type Key = String;
+///     type Error = std::sync::mpsc::SendError<Command>;
+///
+///     fn subscribe(&self, key: &String) -> Result<(), Self::Error> {
+///         self.0.send(Command::Subscribe(key.clone()))
+///     }
+///     fn unsubscribe(&self, key: &String) -> Result<(), Self::Error> {
+///         self.0.send(Command::Unsubscribe(key.clone()))
+///     }
+/// }
+/// ```
+///
+/// # Errors
+///
+/// A failing `subscribe` is returned straight to whoever called
+/// [`Pool::lease`], and the pool rolls back completely — a retry is a clean
+/// first attempt.
+///
+/// A failing `unsubscribe` has no caller to return to (it happens from `Drop`
+/// or from a timer), so it is delivered to the pool's error sink instead. See
+/// [`crate::error`].
+///
+/// [`Pool::lease`]: crate::Pool::lease
+pub trait Transport: Send + Sync + 'static {
+    /// What identifies one upstream subscription.
+    ///
+    /// This is the *subscription's* granularity, which is often coarser than
+    /// what consumers care about: `(device, service)` rather than one property,
+    /// or one MQTT topic rather than one field within its payload. That gap is
+    /// the whole reason this crate exists.
+    type Key: Hash + Eq + Clone + Send + Sync + 'static;
+
+    /// What can go wrong talking to the upstream.
+    type Error: Send + 'static;
+
+    /// Establish the upstream subscription for `key`.
+    ///
+    /// Called exactly once per `0 -> 1` refcount transition — never for a key
+    /// that is already subscribed, including one whose teardown is merely
+    /// pending.
+    ///
+    /// # Errors
+    ///
+    /// Returned verbatim from [`Pool::lease`]. No pool state is retained on
+    /// failure.
+    ///
+    /// [`Pool::lease`]: crate::Pool::lease
+    fn subscribe(&self, key: &Self::Key) -> Result<(), Self::Error>;
+
+    /// Tear down the upstream subscription for `key`.
+    ///
+    /// Called at most once per `subscribe`, after the grace period elapses with
+    /// the refcount still at zero — or immediately, if the pool's grace is
+    /// [`Duration::ZERO`], or when the pool itself is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Delivered to the pool's error sink, since there is no caller. Returning
+    /// `Err` means the upstream subscription should be assumed to still exist.
+    ///
+    /// [`Duration::ZERO`]: std::time::Duration::ZERO
+    fn unsubscribe(&self, key: &Self::Key) -> Result<(), Self::Error>;
+}

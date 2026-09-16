@@ -1,0 +1,9 @@
+# Pinned so a local `cargo clippy` matches CI exactly. Lints that vary between
+# rustc releases otherwise fire in only one of the two places, which is how you
+# end up with a red CI on an unrelated PR.
+#
+# Must match PINNED_TOOLCHAIN in .github/workflows/ci.yml; the `toolchain-sync`
+# job asserts they agree.
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

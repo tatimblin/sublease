@@ -1,0 +1,16 @@
+# Build artifacts
+/target/
+
+# Cargo.lock is committed for binaries and omitted for libraries; this is a
+# library, so downstream resolution is not ours to pin.
+Cargo.lock
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Coverage
+*.profraw
+/lcov.info
