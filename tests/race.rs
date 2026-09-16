@@ -269,7 +269,15 @@ fn many_threads_hammering_a_real_timer() {
         worker.join().expect("a worker panicked");
     }
 
-    thread::sleep(Duration::from_millis(100));
+    // Poll rather than sleep a fixed amount: the grace is 1ms, but a loaded CI
+    // box can take much longer than that to schedule the timer thread, and a
+    // fixed sleep here would be exactly the kind of flake this crate's own
+    // tests are supposed to avoid.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !pool.is_empty() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+
     assert_eq!(pool.len(), 0, "everything should have been released");
     assert_eq!(pool.transport().live_count(), 0, "the wire should be quiet");
     assert_eq!(
