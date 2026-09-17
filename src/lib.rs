@@ -179,9 +179,21 @@
 //!
 //! - `#![forbid(unsafe_code)]`.
 //! - [`Transport::subscribe`] is called exactly once per `0 -> 1` transition
-//!   and never for an already-subscribed key; `unsubscribe` never for an
-//!   unsubscribed one.
-//! - `ref_count(k) > 0` implies the transport is subscribed to `k`.
+//!   and never for a key the pool believes is already subscribed;
+//!   `unsubscribe` never for one it believes is not.
+//! - `ref_count(k) > 0` implies the pool has subscribed to `k` and not torn it
+//!   down.
+//!
+//! Every one of those is a statement about the pool's own bookkeeping, and the
+//! two views can only diverge in one place: **a failed `unsubscribe`**. The
+//! pool drops the entry regardless of the result, because there is nothing
+//! useful it can do with a key it cannot tear down — retrying forever would
+//! pin it, and keeping it would refuse future leases. So after a teardown
+//! returns `Err`, the upstream may still hold a subscription the pool has
+//! forgotten, and the next lease will issue a fresh `subscribe` for it. On a
+//! non-idempotent upstream — GENA, MQTT — that is a second registration
+//! nothing will ever tear down. The error sink exists so you can reconcile;
+//! `cargo run --example transport_failures` walks the whole sequence.
 //! - [`Lease`]'s drop never panics and never blocks on a lock held across
 //!   network I/O unless your own transport does.
 //! - Dropping the pool tears down everything still subscribed; nothing leaks.
