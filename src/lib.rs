@@ -173,7 +173,7 @@
 //! fitting when the gap has no lexical scope (a handle is unbounded, so
 //! something must know when to drop it) or when the key set is dynamic (a
 //! handle keeps *one* upstream alive; the map and the per-key counting are
-//! still yours). See the README for the longer argument.
+//! still yours).
 //!
 //! # Guarantees
 //!
