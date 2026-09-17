@@ -114,12 +114,21 @@ assert!(pool.is_pending_teardown(&topic)); // ...but not yet
 // Anything that failed to tear down shows up on `leaks`.
 ```
 
-Two runnable examples ship with the crate:
+Six runnable examples ship with the crate. Each one asserts what it claims, and
+CI runs all of them on Linux, macOS and Windows:
 
 ```sh
-cargo run --example mqtt_fanout   # sibling interference and 60fps churn
-cargo run --example two_level     # a pool whose transport leases from another pool
+cargo run --example mqtt_fanout          # sibling interference and 60fps churn
+cargo run --example two_level            # a pool whose transport leases from another pool
+cargo run --example listen_notify        # a real TCP socket, Postgres-shaped LISTEN/NOTIFY
+cargo run --example transport_failures   # both error paths, and what you are left holding
+cargo run --example tile_viewer          # PollTimer: no thread, no runtime, your frame loop
+cargo run --release --example churn_cost # what the debounce costs, and what it saves
 ```
+
+Start with `listen_notify` if you want to know whether this survives real I/O,
+`churn_cost` if you want numbers, and `transport_failures` if you want to know
+what happens when your upstream misbehaves.
 
 ## Choosing a timer
 

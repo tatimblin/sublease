@@ -12,7 +12,7 @@ repository = "https://github.com/tatimblin/sublease"
 readme = "README.md"
 keywords = ["subscription", "refcount", "raii", "lease", "debounce"]
 categories = ["asynchronous", "concurrency", "caching"]
-exclude = ["PLAN.md", "/.github"]
+exclude = ["PLAN.md", "EXAMPLES_PLAN.md", "/.github"]
 
 [features]
 default = []
