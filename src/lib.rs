@@ -165,6 +165,16 @@
 //! alive while anyone still wants it". If you want a database connection, use
 //! `deadpool`.
 //!
+//! # Why a timer, and not an owned handle
+//!
+//! Rust's usual answer to "keep the upstream alive past zero consumers" is
+//! ownership — `async_broadcast::InactiveReceiver`, `futures::WeakShared`,
+//! `flume::WeakSender`. If that fits, use it instead of this crate. It stops
+//! fitting when the gap has no lexical scope (a handle is unbounded, so
+//! something must know when to drop it) or when the key set is dynamic (a
+//! handle keeps *one* upstream alive; the map and the per-key counting are
+//! still yours). See the README for the longer argument.
+//!
 //! # Guarantees
 //!
 //! - `#![forbid(unsafe_code)]`.

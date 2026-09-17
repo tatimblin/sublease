@@ -181,6 +181,33 @@ keys. Keep them cheap — enqueue onto your own worker channel and return.
 Full reasoning, including the two bugs a status-flag implementation produces, is
 in [`PLAN.md`](PLAN.md).
 
+## Why a timer, and not just an owned handle?
+
+This is the right first question, because Rust's usual answer to "keep the
+upstream alive past zero consumers" is ownership, not a clock. At least seven
+crates landed on it independently:
+[`async_broadcast::InactiveReceiver`](https://docs.rs/async-broadcast/latest/async_broadcast/struct.InactiveReceiver.html)
+(whose docs say its *only* purpose is keeping a channel open when no active
+receivers exist), `futures::future::WeakShared`, `flume::WeakSender`,
+`stream_broadcast::WeakStreamBroadcast`, `tokio::sync::broadcast::WeakSender`,
+`tokio::sync::watch`'s reopen-on-`subscribe`, and reactive_graph's `Arc*`
+signal variants. Rust has deterministic destruction, so "hold a handle across
+the gap" is usually the better idiom, and if it fits your case you should use it
+instead of this crate.
+
+It stops fitting for two reasons.
+
+**A handle is unbounded.** It holds the upstream until *you* drop it, which
+means something in your program has to know when the gap has ended. That is
+easy when the gap has a lexical scope and hard when it is "a user might navigate
+back within a few seconds". A grace period encodes the case where you genuinely
+do not know, and it self-heals when you guess wrong in either direction.
+
+**A handle says nothing about keying.** `InactiveReceiver` keeps *one* channel
+open. With a dynamic key set you are still hand-rolling the map, the per-key
+counting, and the teardown ordering — which is the majority of this crate, and
+where both bugs above actually live.
+
 ## Prior art
 
 None of these is wrong. Each solves a neighbouring problem, and several are the
@@ -193,21 +220,28 @@ better answer for theirs.
   lease key and the upstream subscription key may have different granularity.
   Modelling that in Rx means a `Map<Key, Observable>` plus the lifecycle code
   around it — which is this crate.
-- **[`rxrust`](https://crates.io/crates/rxrust)** — the Rust Rx port. Has
-  `share`/`ref_count` in the same 1:1 shape, without a timed reset. Same arity
-  gap. If you want the whole reactive programming model, take rxrust; this crate
-  is one operator's worth of it, generalised.
-- **[`bb8`](https://crates.io/crates/bb8),
-  [`deadpool`](https://crates.io/crates/deadpool),
-  [`r2d2`](https://crates.io/crates/r2d2),
-  [`lease`](https://crates.io/crates/lease)** — connection and object pools.
-  Superficially similar: RAII checkout guards, `idle_timeout`. Fundamentally
-  different: they manage *interchangeable* resources and hand out **exclusive**
-  access to one of N. This manages *keyed, non-interchangeable* resources and
-  hands out **shared** access to the one you asked for. "Give me any connection"
-  versus "give me the subscription for `home/+/temperature`, and keep it alive
-  while anyone still wants it". If you need a database connection, use
-  `deadpool`; it is excellent and this is not a substitute.
+- **[`rxrust`](https://crates.io/crates/rxrust)** — the Rust Rx port. Its
+  multicast surface is `publish()` → `ConnectableObservable` → `ref_count()`,
+  which disconnects immediately at zero subscribers (there is no `share()`; it
+  was removed in the v1.0 rewrite). A timed variant is
+  [proposed](https://github.com/rxRust/rxRust/pull/287). Either way the arity is
+  1:1. If you want the whole reactive programming model, take rxrust; this crate
+  is one operator's worth of it, generalised over a keyed set.
+- **[`hyper_util`](https://docs.rs/hyper-util/latest/hyper_util/client/legacy/struct.Builder.html)'s
+  `pool_idle_timeout`, [`bb8`](https://docs.rs/bb8/latest/bb8/struct.Builder.html)'s
+  `idle_timeout` + `min_idle`,
+  [`moka`](https://docs.rs/moka/latest/moka/future/struct.CacheBuilder.html)'s
+  `time_to_idle`** — this is where "hold an expensive thing open a while after
+  nobody is using it" is already normal in Rust, and the reasoning transfers
+  directly. The difference is what is being held: those manage
+  *interchangeable* resources and hand out **exclusive** access to one of N.
+  This manages *keyed, non-interchangeable* resources and hands out **shared**
+  access to the one you asked for. "Give me any connection" versus "give me the
+  subscription for `home/+/temperature`, and keep it alive while anyone still
+  wants it". If you need a database connection, use
+  [`deadpool`](https://crates.io/crates/deadpool) or `bb8`; they are excellent
+  and this is not a substitute. (Note `deadpool` specifically has no idle-linger
+  knob — its `Timeouts` are acquisition timeouts.)
 - **[`tokio::sync::watch`](https://docs.rs/tokio/latest/tokio/sync/watch/)** —
   fans one producer's values out to many consumers, and exposes the receiver
   count. It does not manage the producer's lifecycle, is not keyed, and has no
