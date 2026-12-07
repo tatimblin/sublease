@@ -157,7 +157,8 @@
 //! - [`Lease`]'s drop never panics, and never blocks on a lock held across
 //!   network I/O unless your own transport does.
 //! - Once the pool and every lease are gone, everything still subscribed is
-//!   torn down; nothing leaks.
+//!   torn down, inline on the thread that dropped the last of them; nothing
+//!   leaks. That last drop also waits for the timer thread to exit.
 //!
 //! Every one of those is a statement about the pool's own bookkeeping, and the
 //! pool and the upstream can diverge in one place: **a failed `unsubscribe`**.

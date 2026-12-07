@@ -240,10 +240,12 @@ impl<T: Transport> Drop for Inner<T> {
 /// unsubscribes a grace period after the last one is dropped. See the [crate
 /// docs](crate) for the two bugs this exists to prevent.
 ///
-/// The pool's state outlives the `Pool` for as long as any `Lease` does, so a
-/// lease is never left pointing at nothing. Once the pool and every lease are
-/// gone, whatever is still subscribed is torn down, including keys inside their
-/// grace period. To share a pool between threads, put it in an `Arc`.
+/// The pool's state outlives the `Pool` for as long as any `Lease` does, so
+/// dropping a `Pool` while leases are live does nothing. Once the pool and
+/// every lease are gone, whatever is still subscribed is torn down, grace
+/// ignored, inline on the thread that dropped the last of them (which can be
+/// the timer thread, mid-teardown). That drop also waits for the timer thread
+/// to exit. To share a pool between threads, put it in an `Arc`.
 pub struct Pool<T: Transport> {
     inner: Arc<Inner<T>>,
 }

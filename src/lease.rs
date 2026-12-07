@@ -23,7 +23,9 @@ use crate::transport::Transport;
 /// [`Transport::unsubscribe`] inline. It never panics.
 ///
 /// A `Lease` that outlives its [`Pool`] is fine: the pool's state is kept alive
-/// by the leases themselves.
+/// by the leases themselves. But if it is the last one, its drop is the pool's
+/// final teardown: every key still subscribed is unsubscribed inline, and the
+/// drop waits for the timer thread to exit.
 ///
 /// [`Pool`]: crate::Pool
 /// [`Pool::lease`]: crate::Pool::lease

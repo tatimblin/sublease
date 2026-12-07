@@ -66,19 +66,13 @@ cargo run --example listen_notify   # a real TCP socket, Postgres-shaped LISTEN/
 cargo run --example two_level       # a pool whose transport leases from another pool
 ```
 
-## Choosing a timer
+## Timers and testing
 
-The pool owns the deadline queue; a timer only wakes it up. Each pool needs its
-own.
-
-| Timer | Needs | Use it when |
-|---|---|---|
-| default (no `.timer(..)`) | one OS thread per pool | almost always — async or not |
-| `ManualTimer` | nothing | tests — a virtual clock, so nothing sleeps |
-
-The default is a dedicated thread, not the caller's runtime: teardown runs
-`Transport::unsubscribe` on whatever thread drives the timer, and a blocking
-transport should not take an executor down with it.
+Each pool runs its debounced teardowns on one dedicated thread, not the
+caller's runtime, so a blocking `unsubscribe` delays other teardowns and
+nothing else. In tests, `.timer(ManualTimer::new())` swaps in a virtual clock
+so nothing sleeps. The pool exposes no accessors: observe it through a
+recording transport whose clones share state, as `tests/common/mod.rs` does.
 
 ## How it works
 

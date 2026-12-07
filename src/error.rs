@@ -18,8 +18,9 @@ pub struct TeardownError<K, E> {
     /// The key whose subscription could not be torn down. Its upstream
     /// subscription should be assumed to still exist.
     pub key: K,
-    /// The error the transport reported, or `None` if `unsubscribe` panicked.
-    /// The panic itself has already gone to the panic hook.
+    /// The error the transport reported, or `None` if `unsubscribe` panicked
+    /// partway, in which case the upstream state is unknown. The panic itself
+    /// has already gone to the panic hook.
     pub error: Option<E>,
 }
 

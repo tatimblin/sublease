@@ -110,6 +110,10 @@ impl ManualTimer {
     }
 
     /// Run the teardowns that are due, if any, on the calling thread.
+    ///
+    /// To test the lock ordering of [`Transport`](crate::Transport): call this
+    /// from a spawned thread, hold `unsubscribe` open on a barrier, and race a
+    /// `lease()` of the same key from the test thread.
     pub fn fire_due(&self) {
         let wake = {
             let mut state = self.lock();
