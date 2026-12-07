@@ -306,3 +306,44 @@ fn a_panicking_sink_does_not_stop_later_teardowns() {
     wire.set_unsubscribe_failing(true);
     drop(pool.lease(TOPIC).unwrap());
 }
+
+/// Wraps a [`Recorder`] and reports, from its own `Drop`, how many keys were
+/// still live on the wire at that moment.
+struct ReportsOnDrop(Recorder, mpsc::Sender<usize>);
+
+impl sublease::Transport for ReportsOnDrop {
+    type Key = Key;
+    type Error = Blew;
+
+    fn subscribe(&self, key: &Key) -> Result<(), Blew> {
+        self.0.subscribe(key)
+    }
+
+    fn unsubscribe(&self, key: &Key) -> Result<(), Blew> {
+        self.0.unsubscribe(key)
+    }
+}
+
+impl Drop for ReportsOnDrop {
+    fn drop(&mut self) {
+        let _ = self.1.send(self.0.live_count());
+    }
+}
+
+/// The transport is dropped only after the pool's final teardowns, so a
+/// transport's `Drop` can rely on there being no more calls.
+#[test]
+fn the_transport_is_dropped_after_every_final_teardown() {
+    let (tx, live_at_drop) = mpsc::channel();
+    let pool = Pool::builder(ReportsOnDrop(Recorder::new(), tx))
+        .grace(GRACE)
+        .timer(ManualTimer::new())
+        .build();
+
+    let held = pool.lease(TOPIC).unwrap();
+    drop(pool.lease(OTHER).unwrap()); // armed, not yet committed
+    drop(pool);
+    drop(held);
+
+    assert_eq!(live_at_drop.try_recv(), Ok(0));
+}

@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use super::{Timer, Wake};
 
-/// A timer with a virtual clock, for tests that must not sleep.
+/// A timer with a virtual clock, for tests that must not sleep, or for driving
+/// teardowns from a loop you already have (call `advance(dt)` each frame).
 ///
 /// Sleep-based tests of a debounced teardown are flaky by construction: the
 /// thing under test is a deadline, and the test's only lever is a race against

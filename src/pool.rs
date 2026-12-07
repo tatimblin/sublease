@@ -245,9 +245,11 @@ impl<T: Transport> Drop for Inner<T> {
 /// The pool's state outlives the `Pool` for as long as any `Lease` does, so
 /// dropping a `Pool` while leases are live does nothing. Once the pool and
 /// every lease are gone, whatever is still subscribed is torn down, grace
-/// ignored, inline on the thread that dropped the last of them (which can be
-/// the timer thread, mid-teardown). That drop also waits for the timer thread
-/// to exit. To share a pool between threads, put it in an `Arc`.
+/// ignored, inline on the thread that dropped the last of them, which also
+/// waits for the timer thread to exit. If the timer thread is mid-teardown at
+/// that moment, the drop returns at once and the timer thread does all of this
+/// instead. The transport is dropped only after those teardowns, so its `Drop`
+/// means "no more calls". To share a pool between threads, put it in an `Arc`.
 pub struct Pool<T: Transport> {
     inner: Arc<Inner<T>>,
 }
@@ -320,8 +322,9 @@ impl<T: Transport> Builder<T> {
         self
     }
 
-    /// Drive the pool's teardowns from a [`ManualTimer`] instead of the
-    /// default: a dedicated thread per pool that runs
+    /// Drive the pool's teardowns from a [`ManualTimer`] — a virtual clock for
+    /// tests, or your own loop calling `advance(dt)` each frame — instead of
+    /// the default: a dedicated thread per pool that runs
     /// [`Transport::unsubscribe`] and nothing else.
     #[must_use]
     pub fn timer(mut self, timer: ManualTimer) -> Self {
@@ -337,8 +340,8 @@ impl<T: Transport> Builder<T> {
     /// leaked upstream subscription.
     ///
     /// The sink runs outside the pool's lock, on whichever thread performed the
-    /// teardown, and may re-enter the pool. A panic in it is caught; the
-    /// panic hook still sees it.
+    /// teardown, and may re-enter the pool. A panic in it is caught (under
+    /// `panic = "abort"` it aborts); the panic hook still sees it.
     #[must_use]
     pub fn on_error<F>(mut self, sink: F) -> Self
     where

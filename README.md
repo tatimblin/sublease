@@ -70,9 +70,11 @@ cargo run --example two_level       # a pool whose transport leases from another
 
 Each pool runs its debounced teardowns on one dedicated thread, not the
 caller's runtime, so a blocking `unsubscribe` delays other teardowns and
-nothing else. In tests, `.timer(ManualTimer::new())` swaps in a virtual clock
-so nothing sleeps. The pool exposes no accessors: observe it through a
-recording transport whose clones share state, as `tests/common/mod.rs` does.
+nothing else. `.timer(ManualTimer::new())` swaps in a virtual clock instead:
+tests advance it so nothing sleeps, and an app can advance it from its own
+frame loop. The pool exposes no accessors. To see what it did, give it a
+transport that records each call into an `Arc<Mutex<Vec<_>>>`, and keep a clone
+to read the record.
 
 ## How it works
 
@@ -82,9 +84,8 @@ single mutex — including the `Transport` call itself. That makes the
 cancel-versus-expiry race a non-event: cancelling removes a deadline row,
 committing pops the same row, exactly one can win. The tradeoff is that
 `subscribe` and `unsubscribe` hold the lock, so keep them cheap. `ManualTimer`
-makes the race testable without sleeping (`tests/race.rs`). API docs on
-[docs.rs](https://docs.rs/sublease), the design argument in
-[`PLAN.md`](PLAN.md).
+makes the race testable without sleeping. API docs on
+[docs.rs](https://docs.rs/sublease).
 
 ## Alternatives
 

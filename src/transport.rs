@@ -31,6 +31,7 @@ use std::hash::Hash;
 ///    [`Pool::lease`] and leaves no entry behind. A panic in `unsubscribe` is
 ///    caught and reported to the error sink as a failed teardown, with no
 ///    error value; the rest of the teardowns in that batch still run.
+///    Catching needs unwinding: under `panic = "abort"` the panic aborts.
 ///
 /// # Keep them cheap
 ///
@@ -70,6 +71,8 @@ use std::hash::Hash;
 /// it after [`Pool::lease`] returns and clear it inside `unsubscribe`.
 /// Because `unsubscribe` runs under the lock `lease` takes, a lease that races
 /// a teardown always writes after that teardown has cleared, never before.
+/// Never hold a lock that `unsubscribe` takes across `lease()` or a `Lease`
+/// drop: either can call `unsubscribe` and deadlock on it.
 ///
 /// # Errors
 ///
