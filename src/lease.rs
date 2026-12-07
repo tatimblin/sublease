@@ -6,7 +6,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::pool::Inner;
-use crate::timer::Timer;
 use crate::transport::Transport;
 
 /// One hold on one key's upstream subscription.
@@ -38,13 +37,13 @@ use crate::transport::Transport;
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
 /// [`Duration::ZERO`]: std::time::Duration::ZERO
 #[must_use = "a Lease is the subscription; dropping it immediately starts the grace period"]
-pub struct Lease<T: Transport, Tm: Timer> {
-    inner: Arc<Inner<T, Tm>>,
+pub struct Lease<T: Transport> {
+    inner: Arc<Inner<T>>,
     key: T::Key,
 }
 
-impl<T: Transport, Tm: Timer> Lease<T, Tm> {
-    pub(crate) fn new(inner: Arc<Inner<T, Tm>>, key: T::Key) -> Self {
+impl<T: Transport> Lease<T> {
+    pub(crate) fn new(inner: Arc<Inner<T>>, key: T::Key) -> Self {
         Self { inner, key }
     }
 
@@ -54,7 +53,7 @@ impl<T: Transport, Tm: Timer> Lease<T, Tm> {
     }
 }
 
-impl<T: Transport, Tm: Timer> Clone for Lease<T, Tm> {
+impl<T: Transport> Clone for Lease<T> {
     fn clone(&self) -> Self {
         // Infallible: holding `self` proves the key's refcount is at least one,
         // so the entry exists and no `subscribe` is needed or possible.
@@ -66,13 +65,13 @@ impl<T: Transport, Tm: Timer> Clone for Lease<T, Tm> {
     }
 }
 
-impl<T: Transport, Tm: Timer> Drop for Lease<T, Tm> {
+impl<T: Transport> Drop for Lease<T> {
     fn drop(&mut self) {
         self.inner.release_hold(&self.key);
     }
 }
 
-impl<T: Transport, Tm: Timer> fmt::Debug for Lease<T, Tm>
+impl<T: Transport> fmt::Debug for Lease<T>
 where
     T::Key: fmt::Debug,
 {

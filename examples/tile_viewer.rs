@@ -129,8 +129,8 @@ fn camera_path() -> Vec<i32> {
 /// polling once per frame the way a real loop would.
 ///
 /// Returns `(frames, leases taken)`.
-fn pan(pool: &Pool<TileServer, PollTimer>, path: &[i32]) -> (usize, usize) {
-    let mut held: Vec<Lease<TileServer, PollTimer>> = Vec::new();
+fn pan(pool: &Pool<TileServer>, path: &[i32]) -> (usize, usize) {
+    let mut held: Vec<Lease<TileServer>> = Vec::new();
     let mut taken = 0;
 
     for &column in path {

@@ -20,7 +20,7 @@ const GRACE: Duration = Duration::from_millis(50);
 const PAST_DUE: Duration = Duration::from_millis(60);
 const K: Key = "topic";
 
-fn pool() -> (Pool<Recorder, ManualTimer>, ManualTimer) {
+fn pool() -> (Pool<Recorder>, ManualTimer) {
     let timer = ManualTimer::new();
     let pool = Pool::builder(Recorder::new())
         .grace(GRACE)

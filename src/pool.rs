@@ -60,10 +60,10 @@ impl<K> State<K> {
     }
 }
 
-pub(crate) struct Inner<T: Transport, Tm: Timer> {
+pub(crate) struct Inner<T: Transport> {
     // Declared first so it drops first: the timer stops before the transport
     // and the error sink go away.
-    timer: Tm,
+    timer: Box<dyn Timer>,
     transport: T,
     grace: Duration,
     sink: Option<ErrorSink<T::Key, T::Error>>,
@@ -71,7 +71,7 @@ pub(crate) struct Inner<T: Transport, Tm: Timer> {
     wake: Wake,
 }
 
-impl<T: Transport, Tm: Timer> Inner<T, Tm> {
+impl<T: Transport> Inner<T> {
     /// Lock poisoning is absorbed rather than propagated. A panic in one user
     /// callback must not turn every subsequent `Lease::drop` into a second
     /// panic — `Drop` has nowhere to put one.
@@ -254,13 +254,13 @@ fn pop_first<K: Ord + Copy, V>(map: &mut BTreeMap<K, V>) -> Option<(K, V)> {
     map.remove_entry(&key)
 }
 
-impl<T: Transport, Tm: Timer> Expire for Inner<T, Tm> {
+impl<T: Transport> Expire for Inner<T> {
     fn expire(&self) -> Option<Instant> {
         self.run_due()
     }
 }
 
-impl<T: Transport, Tm: Timer> Drop for Inner<T, Tm> {
+impl<T: Transport> Drop for Inner<T> {
     fn drop(&mut self) {
         // Reached only when the `Pool` and every `Lease` are gone, so no entry
         // can have live holders. Anything still here is an upstream
@@ -328,11 +328,11 @@ impl<T: Transport, Tm: Timer> Drop for Inner<T, Tm> {
 /// assert!(pool.transport().0.lock().unwrap().is_empty());
 /// # Ok::<(), std::convert::Infallible>(())
 /// ```
-pub struct Pool<T: Transport, Tm: Timer = ThreadTimer> {
-    inner: Arc<Inner<T, Tm>>,
+pub struct Pool<T: Transport> {
+    inner: Arc<Inner<T>>,
 }
 
-impl<T: Transport, Tm: Timer> Clone for Pool<T, Tm> {
+impl<T: Transport> Clone for Pool<T> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -340,7 +340,7 @@ impl<T: Transport, Tm: Timer> Clone for Pool<T, Tm> {
     }
 }
 
-impl<T: Transport> Pool<T, ThreadTimer> {
+impl<T: Transport> Pool<T> {
     /// Create a pool with [`DEFAULT_GRACE`], a fresh [`ThreadTimer`], and no
     /// error sink.
     ///
@@ -350,19 +350,15 @@ impl<T: Transport> Pool<T, ThreadTimer> {
     }
 
     /// Start configuring a pool.
-    pub fn builder(transport: T) -> Builder<T, ThreadTimer> {
+    pub fn builder(transport: T) -> Builder<T> {
         Builder {
             transport,
-            // Lazy so that `builder(..).timer(PollTimer)` never spawns the
-            // default timer's thread just to throw it away.
-            timer: TimerSource::Lazy(ThreadTimer::new),
+            timer: None,
             grace: DEFAULT_GRACE,
             sink: None,
         }
     }
-}
 
-impl<T: Transport, Tm: Timer> Pool<T, Tm> {
     /// Take a lease on `key`, subscribing upstream if nobody held it.
     ///
     /// If a teardown was pending for this key, it is cancelled and the existing
@@ -375,7 +371,7 @@ impl<T: Transport, Tm: Timer> Pool<T, Tm> {
     /// Returns [`Transport::subscribe`]'s error verbatim, and only when this
     /// would have been the *first* lease on the key. On failure the pool is
     /// left exactly as it was, so retrying is a clean first attempt.
-    pub fn lease(&self, key: T::Key) -> Result<Lease<T, Tm>, T::Error> {
+    pub fn lease(&self, key: T::Key) -> Result<Lease<T>, T::Error> {
         self.inner.acquire(&key)?;
         Ok(Lease::new(Arc::clone(&self.inner), key))
     }
@@ -451,7 +447,7 @@ impl<T: Transport, Tm: Timer> Pool<T, Tm> {
     }
 }
 
-impl<T: Transport, Tm: Timer> fmt::Debug for Pool<T, Tm> {
+impl<T: Transport> fmt::Debug for Pool<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.inner.lock();
         f.debug_struct("Pool")
@@ -465,35 +461,16 @@ impl<T: Transport, Tm: Timer> fmt::Debug for Pool<T, Tm> {
 /// Configures a [`Pool`].
 ///
 /// Created by [`Pool::builder`].
-pub struct Builder<T: Transport, Tm: Timer> {
+pub struct Builder<T: Transport> {
     transport: T,
-    timer: TimerSource<Tm>,
+    /// `None` until [`Builder::timer`] is called, so the default
+    /// [`ThreadTimer`] and its thread are only made if they are used.
+    timer: Option<Box<dyn Timer>>,
     grace: Duration,
     sink: Option<ErrorSink<T::Key, T::Error>>,
 }
 
-/// Lets `build()` produce the default timer without imposing a `Default` bound
-/// on every custom [`Timer`] — a timer that needs configuration should not have
-/// to pretend it can be built from nothing.
-enum TimerSource<Tm> {
-    Given(Tm),
-    Lazy(fn() -> Tm),
-}
-
-impl<Tm> TimerSource<Tm> {
-    fn resolve(self) -> Tm {
-        match self {
-            TimerSource::Given(timer) => timer,
-            TimerSource::Lazy(make) => make(),
-        }
-    }
-
-    fn is_custom(&self) -> bool {
-        matches!(self, TimerSource::Given(_))
-    }
-}
-
-impl<T: Transport, Tm: Timer> Builder<T, Tm> {
+impl<T: Transport> Builder<T> {
     /// How long a key stays subscribed after its last lease is dropped.
     ///
     /// This is the debounce. Sized against your churn, not your network: it
@@ -511,17 +488,11 @@ impl<T: Transport, Tm: Timer> Builder<T, Tm> {
         self
     }
 
-    /// Supply the wake-up source.
-    ///
-    /// Changes the pool's timer type. Defaults to a fresh [`ThreadTimer`].
+    /// Supply the wake-up source. Defaults to a fresh [`ThreadTimer`].
     #[must_use]
-    pub fn timer<Tm2: Timer>(self, timer: Tm2) -> Builder<T, Tm2> {
-        Builder {
-            transport: self.transport,
-            timer: TimerSource::Given(timer),
-            grace: self.grace,
-            sink: self.sink,
-        }
+    pub fn timer(mut self, timer: impl Timer) -> Self {
+        self.timer = Some(Box::new(timer));
+        self
     }
 
     /// Where failed teardowns are reported.
@@ -548,16 +519,16 @@ impl<T: Transport, Tm: Timer> Builder<T, Tm> {
     }
 
     /// Build the pool.
-    pub fn build(self) -> Pool<T, Tm> {
+    pub fn build(self) -> Pool<T> {
         let Self {
             transport,
             timer,
             grace,
             sink,
         } = self;
-        let timer = timer.resolve();
+        let timer = timer.unwrap_or_else(|| Box::new(ThreadTimer::new()));
 
-        let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner<T, Tm>>| Inner {
+        let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner<T>>| Inner {
             transport,
             timer,
             grace,
@@ -570,11 +541,11 @@ impl<T: Transport, Tm: Timer> Builder<T, Tm> {
     }
 }
 
-impl<T: Transport + fmt::Debug, Tm: Timer> fmt::Debug for Builder<T, Tm> {
+impl<T: Transport + fmt::Debug> fmt::Debug for Builder<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Builder")
             .field("transport", &self.transport)
-            .field("custom_timer", &self.timer.is_custom())
+            .field("custom_timer", &self.timer.is_some())
             .field("grace", &self.grace)
             .field("on_error", &self.sink.is_some())
             .finish()
@@ -622,38 +593,5 @@ mod tests {
         let at = Instant::now() + Duration::from_secs(1);
         state.deadlines.insert((at, 0), "k");
         assert_eq!(state.earliest(), Some(at));
-    }
-
-    /// The lazy default exists so `builder(..).timer(..)` never spawns the
-    /// default timer's thread just to discard it.
-    #[test]
-    fn a_lazy_timer_source_is_not_resolved_until_build() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static MADE: AtomicUsize = AtomicUsize::new(0);
-
-        fn make() -> PollTimerProbe {
-            MADE.fetch_add(1, Ordering::SeqCst);
-            PollTimerProbe
-        }
-
-        struct PollTimerProbe;
-        impl Timer for PollTimerProbe {
-            fn schedule(&self, _deadline: Instant, _wake: Wake) {}
-        }
-
-        let lazy = TimerSource::Lazy(make as fn() -> PollTimerProbe);
-        assert!(!lazy.is_custom());
-        assert_eq!(MADE.load(Ordering::SeqCst), 0, "not made yet");
-        let _timer = lazy.resolve();
-        assert_eq!(MADE.load(Ordering::SeqCst), 1);
-
-        let given = TimerSource::Given(PollTimerProbe);
-        assert!(given.is_custom());
-        let _ = given.resolve();
-        assert_eq!(
-            MADE.load(Ordering::SeqCst),
-            1,
-            "Given never calls the factory"
-        );
     }
 }

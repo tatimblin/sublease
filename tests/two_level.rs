@@ -39,8 +39,8 @@ fn service_for(property: &str) -> &'static str {
 /// Reuses the suite's strict-alternation [`Recorder`] as the coarse transport,
 /// keyed on the service name alone (one device in these tests).
 struct Interest {
-    services: Pool<Recorder, ManualTimer>,
-    held: Mutex<HashMap<PropertyKey, Lease<Recorder, ManualTimer>>>,
+    services: Pool<Recorder>,
+    held: Mutex<HashMap<PropertyKey, Lease<Recorder>>>,
     watched: Mutex<HashSet<PropertyKey>>,
 }
 
@@ -69,11 +69,7 @@ impl Transport for Interest {
     }
 }
 
-type Stack = (
-    Pool<Interest, PollTimer>,
-    Pool<Recorder, ManualTimer>,
-    ManualTimer,
-);
+type Stack = (Pool<Interest>, Pool<Recorder>, ManualTimer);
 
 fn stack() -> Stack {
     let clock = ManualTimer::new();

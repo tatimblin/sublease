@@ -12,7 +12,7 @@ const GRACE: Duration = Duration::from_millis(50);
 const TOPIC: Key = "sensors/temp";
 const OTHER: Key = "sensors/humidity";
 
-fn pool() -> (Pool<Recorder, ManualTimer>, ManualTimer) {
+fn pool() -> (Pool<Recorder>, ManualTimer) {
     let timer = ManualTimer::new();
     let pool = Pool::builder(Recorder::new())
         .grace(GRACE)

@@ -146,7 +146,7 @@ impl Transport for Gateway {
 // ---------------------------------------------------------------------------
 
 /// The pool this example drives, and the receiver its error sink feeds.
-type Feeds = Pool<Gateway, ManualTimer>;
+type Feeds = Pool<Gateway>;
 type Leaks = Receiver<TeardownError<&'static str, GatewayError>>;
 
 fn main() {

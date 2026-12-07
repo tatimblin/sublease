@@ -118,7 +118,7 @@ impl Transport for Broker {
 /// A UI component that cares about one topic for as long as it is mounted.
 struct Widget {
     name: &'static str,
-    _lease: Lease<Broker, sublease::ThreadTimer>,
+    _lease: Lease<Broker>,
 }
 
 impl Widget {

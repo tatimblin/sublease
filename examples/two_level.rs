@@ -95,11 +95,11 @@ fn service_for(property: &str) -> &'static str {
 /// The fine pool's transport. Its whole job is to hold a coarse lease for as
 /// long as anyone is interested in a property that rides on it.
 struct Interest {
-    services: Pool<Network, ManualTimer>,
+    services: Pool<Network>,
     /// One coarse lease per *subscribed fine key*. Note `HashMap`, not a
     /// counter: the fine `Pool` already does the counting, so this never needs
     /// to represent "how many", only "which".
-    held: Mutex<std::collections::HashMap<PropertyKey, Lease<Network, ManualTimer>>>,
+    held: Mutex<std::collections::HashMap<PropertyKey, Lease<Network>>>,
     /// Purely for the printout.
     watched: Mutex<HashSet<PropertyKey>>,
 }
