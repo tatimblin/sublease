@@ -14,6 +14,7 @@ use std::fmt;
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
 /// [`on_error`]: crate::Builder::on_error
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TeardownError<K, E> {
     /// The key whose subscription could not be torn down. Its upstream
     /// subscription should be assumed to still exist.
