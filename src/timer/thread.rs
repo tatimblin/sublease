@@ -147,9 +147,13 @@ impl Drop for Owner {
 
         let handle = lock_handle(&self.handle).take();
         if let Some(handle) = handle {
-            // Joining cannot deadlock: the worker only ever holds `state`
-            // briefly and never acquires anything owned by this thread.
-            let _ = handle.join();
+            // The worker drops the timer itself when the pool's last reference
+            // goes away during a wake: `Wake::wake` holds that reference on the
+            // worker thread. Joining there would join the current thread, which
+            // fails. The worker sees `stop` once the wake returns, and exits.
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
         }
     }
 }

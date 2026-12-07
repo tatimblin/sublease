@@ -60,8 +60,10 @@ impl<K> State<K> {
 }
 
 pub(crate) struct Inner<T: Transport, Tm: Timer> {
-    transport: T,
+    // Declared first so it drops first: the timer stops before the transport
+    // and the error sink go away.
     timer: Tm,
+    transport: T,
     grace: Duration,
     sink: Option<ErrorSink<T::Key, T::Error>>,
     state: Mutex<State<T::Key>>,
