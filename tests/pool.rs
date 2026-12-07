@@ -270,3 +270,39 @@ fn a_manual_timer_cannot_drive_two_pools() {
     drop(a.lease(TOPIC).unwrap());
     drop(b.lease(TOPIC).unwrap());
 }
+
+/// A panicking error sink must not kill the timer thread or unwind out of a
+/// `Lease` drop: later teardowns still run, on the timer and inline.
+#[test]
+fn a_panicking_sink_does_not_stop_later_teardowns() {
+    let wire = Recorder::new();
+    let pool = Pool::builder(wire.clone())
+        .grace(Duration::from_millis(1))
+        .on_error(|_: TeardownError<Key, Blew>| panic!("sink panicked on purpose"))
+        .build();
+
+    wire.set_unsubscribe_failing(true);
+    drop(pool.lease(TOPIC).unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while wire.unsubscribes() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(wire.unsubscribes(), 1, "the failing teardown never ran");
+
+    // The timer thread survived the sink's panic.
+    wire.set_unsubscribe_failing(false);
+    drop(pool.lease(OTHER).unwrap());
+    while wire.is_live(&OTHER) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!wire.is_live(&OTHER), "the timer thread died with the sink");
+
+    // Inline, zero grace: the sink's panic must not escape `Lease::drop`.
+    let wire = Recorder::new();
+    let pool = Pool::builder(wire.clone())
+        .grace(Duration::ZERO)
+        .on_error(|_: TeardownError<Key, Blew>| panic!("sink panicked on purpose"))
+        .build();
+    wire.set_unsubscribe_failing(true);
+    drop(pool.lease(TOPIC).unwrap());
+}

@@ -73,7 +73,9 @@ impl<T: Transport> Inner<T> {
     fn report(&self, errors: Vec<TeardownError<T::Key, T::Error>>) {
         let Some(sink) = &self.sink else { return };
         for error in errors {
-            sink(error);
+            // A panicking sink must not kill the timer thread, unwind out of a
+            // `Lease` drop, or stop the rest of the reports.
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| sink(error)));
         }
     }
 
@@ -335,7 +337,8 @@ impl<T: Transport> Builder<T> {
     /// leaked upstream subscription.
     ///
     /// The sink runs outside the pool's lock, on whichever thread performed the
-    /// teardown, and may re-enter the pool. It must not panic.
+    /// teardown, and may re-enter the pool. A panic in it is caught; the
+    /// panic hook still sees it.
     #[must_use]
     pub fn on_error<F>(mut self, sink: F) -> Self
     where
