@@ -13,13 +13,13 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUSTFLAGS: "-D warnings"
-  # Must match `rust-toolchain.toml`. `dtolnay/rust-toolchain` ignores that
-  # file, so the version is repeated here and the `toolchain-sync` job asserts
-  # the two are equal — silent drift between local and CI toolchains is how
-  # version-sensitive lints end up firing in only one place.
+  # Must match `rust-toolchain.toml`, which overrides whatever
+  # `dtolnay/rust-toolchain` sets as the default for a plain `cargo`. The
+  # `toolchain-sync` job asserts the two agree, so the toolchain the action
+  # installs is the one that runs.
   PINNED_TOOLCHAIN: "1.98.1"
-  # Declared in `[package] rust-version`. The `msrv` job reads the manifest
-  # rather than trusting this value.
+  # Declared in `[package] rust-version`. The `msrv` job checks the manifest
+  # agrees, then runs `cargo +MSRV` so `rust-toolchain.toml` cannot win.
   MSRV: "1.80"
 
 jobs:
@@ -140,9 +140,11 @@ jobs:
         with:
           toolchain: ${{ env.MSRV }}
       - uses: Swatinem/rust-cache@v2
-      # Library targets only. Dev-dependencies are not part of the MSRV promise
-      # made to downstream users.
-      - run: cargo build --all-features
+      # The core library only. Dev-dependencies are not part of the MSRV
+      # promise, and the `tokio` feature follows tokio's own MSRV. The `+`
+      # override is what makes this job use 1.80 at all: a plain `cargo` would
+      # pick up `rust-toolchain.toml`.
+      - run: cargo +${{ env.MSRV }} build
 
   canary:
     name: canary (stable, advisory)

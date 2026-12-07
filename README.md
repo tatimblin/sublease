@@ -132,7 +132,8 @@ design argument in [`PLAN.md`](PLAN.md).
 
 ## MSRV and license
 
-Rust **1.80**, verified in CI; raising it is a minor-version change. Licensed
+Rust **1.80** for the core, built in CI; raising it is a minor-version change.
+The `tokio` feature follows tokio's own MSRV. Licensed
 under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))

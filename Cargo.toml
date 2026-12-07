@@ -2,9 +2,8 @@
 name = "sublease"
 version = "0.1.0"
 edition = "2021"
-# Verified locally and in CI by the `msrv` job. 1.80 is the floor actually
-# exercised; nothing in the crate needs anything newer, and `BTreeMap::pop_first`
-# (1.66) is the newest std API used.
+# The core (no features) is built on 1.80 by CI's `msrv` job. The `tokio`
+# feature follows tokio's own MSRV, which is newer.
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
 description = "Keyed, reference-counted subscription pool with RAII leases and cancellable, debounced teardown"
