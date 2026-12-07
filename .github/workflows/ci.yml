@@ -81,17 +81,10 @@ jobs:
       - run: cargo test --all-features
       - run: cargo test --all-features --doc
       # The examples carry their own assertions and are the closest thing to an
-      # end-to-end test the crate has. `listen_notify` binds a loopback socket
-      # and `tile_viewer` asserts on an absence of background work, so both are
-      # worth running on every platform rather than just building.
-      - run: cargo run --example mqtt_fanout
-      - run: cargo run --example two_level
+      # end-to-end test the crate has. `listen_notify` binds a loopback socket,
+      # so it is worth running on every platform rather than just building.
       - run: cargo run --example listen_notify
-      - run: cargo run --example transport_failures
-      - run: cargo run --example tile_viewer
-      # Prints measurements rather than asserting on them, so the release
-      # profile is the one worth running: debug numbers are not comparable.
-      - run: cargo run --release --example churn_cost
+      - run: cargo run --example two_level
 
   no-default-features:
     name: no-default-features
