@@ -346,6 +346,11 @@ impl<T: Transport> Builder<T> {
     }
 
     /// Build the pool.
+    ///
+    /// # Panics
+    ///
+    /// Without [`Builder::timer`], panics if the OS cannot spawn the default
+    /// timer thread, as [`std::thread::spawn`] does.
     pub fn build(self) -> Pool<T> {
         let Self {
             transport,

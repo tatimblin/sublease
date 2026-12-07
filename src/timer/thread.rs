@@ -51,9 +51,14 @@ impl ThreadTimer {
         let handle = std::thread::Builder::new()
             .name("sublease-timer".to_owned())
             .spawn(move || run(&worker))
-            .ok();
+            // A timer with no thread never wakes, so every teardown would leak
+            // silently. Fail loudly instead, as `std::thread::spawn` does.
+            .expect("failed to spawn sublease-timer thread");
 
-        Self { shared, handle }
+        Self {
+            shared,
+            handle: Some(handle),
+        }
     }
 }
 
