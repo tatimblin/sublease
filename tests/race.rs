@@ -286,3 +286,83 @@ fn many_threads_hammering_a_real_timer() {
         "subscribes and unsubscribes must balance"
     );
 }
+
+/// Logs every call, and holds `unsubscribe` open long enough for a lease from
+/// another thread to arrive while it runs.
+#[derive(Clone, Default)]
+struct Ordered(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Ordered {
+    fn push(&self, line: String) {
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl sublease::Transport for Ordered {
+    type Key = Key;
+    type Error = std::convert::Infallible;
+
+    fn subscribe(&self, key: &Key) -> Result<(), Self::Error> {
+        self.push(format!("sub {key}"));
+        Ok(())
+    }
+
+    fn unsubscribe(&self, key: &Key) -> Result<(), Self::Error> {
+        self.push(format!("unsub {key}"));
+        thread::sleep(Duration::from_millis(50));
+        self.push(format!("unregister {key}"));
+        Ok(())
+    }
+}
+
+/// `unsubscribe` runs under the lock that `lease()` takes. So when a lease
+/// races a committing teardown, everything `unsubscribe` does finishes before
+/// that lease's `subscribe` starts, and before the lease is handed back.
+///
+/// A caller relies on this when it registers interest after `lease()` returns
+/// and unregisters it inside `unsubscribe`: the registration can never be
+/// wiped by a teardown that was already running.
+#[test]
+fn an_unsubscribe_finishes_before_a_racing_lease_subscribes() {
+    let log = Ordered::default();
+    let timer = ManualTimer::new();
+    let pool = Pool::builder(log.clone())
+        .grace(GRACE)
+        .timer(timer.clone())
+        .build();
+
+    let first = pool.lease(K).unwrap();
+    log.push(format!("register {K}"));
+    drop(first);
+    timer.advance_silently(PAST_DUE);
+
+    let firing = thread::spawn(move || {
+        timer.fire_due();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !log.lines().contains(&format!("unsub {K}")) {
+        assert!(std::time::Instant::now() < deadline, "teardown never ran");
+        thread::yield_now();
+    }
+
+    let second = pool.lease(K).unwrap();
+    log.push(format!("register {K}"));
+    firing.join().unwrap();
+
+    assert_eq!(
+        log.lines(),
+        [
+            "sub topic",
+            "register topic",
+            "unsub topic",
+            "unregister topic",
+            "sub topic",
+            "register topic"
+        ]
+    );
+    drop(second);
+}
