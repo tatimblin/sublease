@@ -86,6 +86,11 @@ impl Wake {
         self.target.upgrade()?.expire()
     }
 
+    /// Whether both handles wake the same pool.
+    pub(crate) fn same_pool(&self, other: &Wake) -> bool {
+        Weak::ptr_eq(&self.target, &other.target)
+    }
+
     /// Whether the pool this wakes still exists.
     ///
     /// A timer can use this to retire itself.

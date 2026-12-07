@@ -146,8 +146,8 @@
 //!
 //! # Time
 //!
-//! By default a [`ThreadTimer`] runs one dedicated OS thread, however many
-//! pools and pending teardowns exist. Alternatives:
+//! By default a [`ThreadTimer`] runs one dedicated OS thread per pool, however
+//! many teardowns are pending. Each pool needs its own timer. Alternatives:
 //!
 //! - [`PollTimer`] — no thread at all; you call [`Pool::poll_expired`] from a
 //!   loop you already have.

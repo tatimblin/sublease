@@ -449,3 +449,21 @@ fn a_panicking_unsubscribe_is_reported_and_the_batch_finishes() {
     assert_eq!(panicked.try_recv(), Ok("boom"));
     assert_eq!(*torn_down.0.lock().unwrap(), ["after"]);
 }
+
+/// A timer tracks one pool's deadline. Sharing a `ManualTimer` between two
+/// pools must fail loudly, not lose the first pool's wake.
+#[test]
+#[should_panic(expected = "drives one pool")]
+fn a_manual_timer_cannot_drive_two_pools() {
+    let timer = ManualTimer::new();
+    let a = Pool::builder(Recorder::new())
+        .grace(GRACE)
+        .timer(timer.clone())
+        .build();
+    let b = Pool::builder(Recorder::new())
+        .grace(GRACE)
+        .timer(timer)
+        .build();
+    drop(a.lease(TOPIC).unwrap());
+    drop(b.lease(TOPIC).unwrap());
+}

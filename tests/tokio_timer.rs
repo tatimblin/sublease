@@ -81,16 +81,15 @@ async fn a_release_inside_the_grace_window_is_cancelled() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_the_pool_retires_the_task() {
-    let timer = TokioTimer::new();
     let pool = Pool::builder(Recorder::new())
         .grace(Duration::from_secs(3600)) // never fires on its own
-        .timer(timer.clone())
+        .timer(TokioTimer::new())
         .build();
 
     drop(pool.lease(TOPIC).unwrap());
-    // The pool's own drop commits the teardown regardless of the armed timer.
+    // The pool's own drop commits the teardown regardless of the armed timer,
+    // and drops the timer with it.
     drop(pool);
-    drop(timer);
 
     // If the task had wedged or panicked, this would hang or print a runtime
     // error; reaching here at all is the assertion.

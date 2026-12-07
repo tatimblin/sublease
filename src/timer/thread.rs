@@ -5,13 +5,13 @@ use std::time::Instant;
 
 use super::{Timer, Wake};
 
-/// The default [`Timer`]: one dedicated OS thread, however many pools and
-/// pending teardowns.
+/// The default [`Timer`]: one dedicated OS thread per pool, however many
+/// teardowns are pending.
 ///
 /// The thread sleeps on a [`Condvar`] until the pool's earliest deadline, wakes,
 /// hands control back to the pool, and sleeps again. It holds only a weak
-/// reference to the pool, so it never keeps one alive; dropping the last clone
-/// of the timer stops and joins the thread.
+/// reference to the pool, so it never keeps one alive; dropping the timer
+/// stops the thread.
 ///
 /// # Why a whole thread
 ///
@@ -20,43 +20,20 @@ use super::{Timer, Wake};
 /// thread with an async runtime makes teardown timing hostage to transport
 /// health — see the [module docs](crate::timer).
 ///
-/// One thread is also the point: the implementation this crate was extracted
-/// from spawned a thread per release and slept in it. An immediate-mode UI that
-/// drops and re-acquires its handles every frame turned that into hundreds of
-/// sleeping OS threads a second — the exact cost the grace period exists to
-/// avoid.
+/// # One timer, one pool
 ///
-/// # Examples
+/// The timer tracks a single deadline and a single pool, so it is not
+/// [`Clone`] and cannot be handed to a second pool:
 ///
-/// ```
-/// use std::time::Duration;
-/// use sublease::{timer::ThreadTimer, Pool, Transport};
-/// # struct T;
-/// # impl Transport for T {
-/// #     type Key = u8;
-/// #     type Error = ();
-/// #     fn subscribe(&self, _: &u8) -> Result<(), ()> { Ok(()) }
-/// #     fn unsubscribe(&self, _: &u8) -> Result<(), ()> { Ok(()) }
-/// # }
-///
-/// // One timer, shared by two pools, still one thread.
-/// let timer = ThreadTimer::new();
-/// let a = Pool::builder(T).timer(timer.clone()).grace(Duration::from_millis(50)).build();
-/// let b = Pool::builder(T).timer(timer).grace(Duration::from_secs(1)).build();
-/// # let _ = (a.lease(1), b.lease(2));
+/// ```compile_fail
+/// let timer = sublease::ThreadTimer::new();
+/// let _second = timer.clone();
 /// ```
 ///
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
-#[derive(Clone)]
 pub struct ThreadTimer {
-    inner: Arc<Owner>,
-}
-
-/// Owns the worker thread's lifetime. Separated from [`ThreadTimer`] so that
-/// cloning the timer does not clone the shutdown responsibility.
-struct Owner {
     shared: Arc<Shared>,
-    handle: Mutex<Option<JoinHandle<()>>>,
+    handle: Option<JoinHandle<()>>,
 }
 
 struct Shared {
@@ -95,12 +72,7 @@ impl ThreadTimer {
             .spawn(move || run(&worker))
             .ok();
 
-        Self {
-            inner: Arc::new(Owner {
-                shared,
-                handle: Mutex::new(handle),
-            }),
-        }
+        Self { shared, handle }
     }
 }
 
@@ -112,29 +84,29 @@ impl Default for ThreadTimer {
 
 impl fmt::Debug for ThreadTimer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = lock(&self.inner.shared.state);
+        let state = lock(&self.shared.state);
         f.debug_struct("ThreadTimer")
             .field("deadline", &state.deadline)
             .field("stopped", &state.stop)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl Timer for ThreadTimer {
     fn schedule(&self, deadline: Instant, wake: Wake) {
         {
-            let mut state = lock(&self.inner.shared.state);
+            let mut state = lock(&self.shared.state);
             // Replace rather than keep the minimum: the pool always passes its
             // current earliest deadline, so the latest call is the truth — and
             // a cancelled teardown legitimately moves the deadline *later*.
             state.deadline = Some(deadline);
             state.wake = Some(wake);
         }
-        self.inner.shared.cv.notify_all();
+        self.shared.cv.notify_all();
     }
 }
 
-impl Drop for Owner {
+impl Drop for ThreadTimer {
     fn drop(&mut self) {
         {
             let mut state = lock(&self.shared.state);
@@ -145,8 +117,7 @@ impl Drop for Owner {
         }
         self.shared.cv.notify_all();
 
-        let handle = lock_handle(&self.handle).take();
-        if let Some(handle) = handle {
+        if let Some(handle) = self.handle.take() {
             // The worker drops the timer itself when the pool's last reference
             // goes away during a wake: `Wake::wake` holds that reference on the
             // worker thread. Joining there would join the current thread, which
@@ -156,10 +127,6 @@ impl Drop for Owner {
             }
         }
     }
-}
-
-fn lock_handle(m: &Mutex<Option<JoinHandle<()>>>) -> MutexGuard<'_, Option<JoinHandle<()>>> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn run(shared: &Shared) {
@@ -208,9 +175,8 @@ fn run(shared: &Shared) {
                 state.deadline = Some(next);
             }
         }
-        // A `None` here means "nothing more pending" *or* "that pool is gone".
-        // Neither is a reason to stop: one timer may serve several pools, and
-        // only the owner's `stop` retires the thread.
+        // A `None` here means "nothing more pending". Only `stop` retires the
+        // thread.
     }
 }
 
@@ -219,23 +185,15 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// Dropping the last clone must stop and join the worker. If it did not,
-    /// every pool ever created would leak a sleeping thread.
+    /// Dropping the timer must stop the worker. If it did not, every pool ever
+    /// created would leak a sleeping thread.
     #[test]
-    fn dropping_the_last_clone_retires_the_thread() {
+    fn dropping_the_timer_retires_the_thread() {
         let timer = ThreadTimer::new();
-        let clone = timer.clone();
-        assert!(!lock(&timer.inner.shared.state).stop);
-
+        let shared = Arc::clone(&timer.shared);
+        assert!(!lock(&shared.state).stop);
         drop(timer);
-        assert!(
-            !lock(&clone.inner.shared.state).stop,
-            "a surviving clone keeps the thread alive"
-        );
-
-        let shared = Arc::clone(&clone.inner.shared);
-        drop(clone);
-        assert!(lock(&shared.state).stop, "the last clone stops it");
+        assert!(lock(&shared.state).stop);
     }
 
     /// `schedule` replaces rather than minimises: a cancelled teardown legitimately
@@ -247,12 +205,12 @@ mod tests {
         let farther = far + Duration::from_secs(3600);
 
         timer.schedule(far, Wake::dangling());
-        assert_eq!(lock(&timer.inner.shared.state).deadline, Some(far));
+        assert_eq!(lock(&timer.shared.state).deadline, Some(far));
 
         timer.schedule(farther, Wake::dangling());
-        assert_eq!(lock(&timer.inner.shared.state).deadline, Some(farther));
+        assert_eq!(lock(&timer.shared.state).deadline, Some(farther));
 
         timer.schedule(far, Wake::dangling());
-        assert_eq!(lock(&timer.inner.shared.state).deadline, Some(far));
+        assert_eq!(lock(&timer.shared.state).deadline, Some(far));
     }
 }

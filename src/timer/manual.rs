@@ -24,12 +24,9 @@ use super::{Timer, Wake};
 ///
 /// # One timer, one pool
 ///
-/// `ManualTimer` tracks a single deadline and a single [`Wake`], which is all
-/// the [`Timer`] contract requires — but it means that sharing one between two
-/// pools that both arm teardowns lets the later `schedule` displace the
-/// earlier pool's wake. Give each pool its own, or give the pool that never
-/// schedules (a [`PollTimer`](super::PollTimer), or any pool with a zero grace)
-/// something else.
+/// Clones share one clock and drive one pool. `ManualTimer` tracks a single
+/// deadline for a single pool, so a second pool that schedules on it panics
+/// rather than silently displacing the first pool's wake.
 ///
 /// # Examples
 ///
@@ -206,6 +203,12 @@ impl Timer for ManualTimer {
 
     fn schedule(&self, deadline: Instant, wake: Wake) {
         let mut state = self.lock();
+        if let Some(current) = &state.wake {
+            assert!(
+                current.same_pool(&wake),
+                "a ManualTimer drives one pool; give each pool its own"
+            );
+        }
         state.deadline = Some(deadline);
         state.wake = Some(wake);
     }

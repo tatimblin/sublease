@@ -25,13 +25,24 @@ use super::{Timer, Wake};
 /// [`ThreadTimer`], which works perfectly well inside an async application and
 /// isolates the blocking call on a thread that does nothing else.
 ///
+/// # One timer, one pool
+///
+/// The timer tracks a single deadline and a single pool, so it is not
+/// [`Clone`] and cannot be handed to a second pool:
+///
+/// ```compile_fail
+/// # #[tokio::main(flavor = "current_thread")] async fn main() {
+/// let timer = sublease::timer::TokioTimer::new();
+/// let _second = timer.clone();
+/// # }
+/// ```
+///
 /// [`Transport`]: crate::Transport
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
 /// [`ThreadTimer`]: super::ThreadTimer
-#[derive(Clone)]
 pub struct TokioTimer {
     shared: Arc<Mutex<State>>,
-    /// Dropping every sender closes the receiver, which is how the task learns
+    /// Dropping the sender closes the receiver, which is how the task learns
     /// to stop. No `abort` needed, and no lost-wakeup window: an unbounded
     /// channel buffers, unlike a freshly-created `Notify::notified`.
     nudge: UnboundedSender<()>,
@@ -67,8 +78,8 @@ impl TokioTimer {
                 let deadline = lock(&task_state).deadline;
 
                 let Some(deadline) = deadline else {
-                    // Nothing pending. Block until scheduled, or until every
-                    // `TokioTimer` clone is dropped.
+                    // Nothing pending. Block until scheduled, or until the
+                    // `TokioTimer` is dropped.
                     if rx.recv().await.is_none() {
                         return;
                     }
