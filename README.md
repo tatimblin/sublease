@@ -58,13 +58,12 @@ dependencies, no executor, `#![forbid(unsafe_code)]`.
 
 ## Examples
 
-Two runnable examples ship with the crate; each asserts what it claims, and CI
-runs both on Linux, macOS and Windows.
-
 ```sh
-cargo run --example listen_notify   # a real TCP socket, Postgres-shaped LISTEN/NOTIFY
-cargo run --example two_level       # a pool whose transport leases from another pool
+cargo run --example two_level   # a pool whose transport leases from another pool
 ```
+
+For a transport that does network I/O, the `Transport` docs show the intended
+shape: enqueue onto your own worker and return.
 
 ## Timers and testing
 

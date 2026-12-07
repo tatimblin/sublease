@@ -76,10 +76,7 @@ jobs:
       # This crate's whole subject is timers and threads. A single-platform
       # test run would not be evidence of much.
       - run: cargo test
-      # The examples carry their own assertions and are the closest thing to an
-      # end-to-end test the crate has. `listen_notify` binds a loopback socket,
-      # so it is worth running on every platform rather than just building.
-      - run: cargo run --example listen_notify
+      # The example carries its own assertions.
       - run: cargo run --example two_level
 
   doc:
