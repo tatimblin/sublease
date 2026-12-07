@@ -1,8 +1,21 @@
 //! The optional Tokio wake-up source.
 //!
-//! These are necessarily time-based — the point of `TokioTimer` is that a real
-//! runtime drives it — so they assert generously and use Tokio's own paused
-//! clock where possible rather than racing wall time.
+//! The point of `TokioTimer` is that a real runtime drives it, so unlike the
+//! rest of the suite these do race wall time, and the margins have to be big
+//! enough in absolute terms to survive a loaded CI runner. A 30ms grace with
+//! re-leases 6ms after each drop was not: macOS lost that race on the first CI
+//! run this crate ever had, overshooting a 6ms sleep past the whole window and
+//! committing a teardown the test expected to be cancelled.
+//!
+//! Tokio's `start_paused` is the obvious fix and does not work here: with a
+//! virtual clock the runtime auto-advances to the next registered deadline, and
+//! `TokioTimer` arms its sleep from a spawned task, so the clock can jump the
+//! grace window before the re-lease registers at all. It fails *harder* that
+//! way — deterministically rather than occasionally.
+//!
+//! So: real time, with a 250ms grace and re-leases 25ms in. Failing now takes a
+//! 225ms overshoot rather than a 24ms one. Anything that needs exact ordering
+//! belongs in `tests/race.rs`, which uses `ManualTimer` and cannot flake.
 
 #![cfg(feature = "tokio")]
 
@@ -14,7 +27,7 @@ use common::{Call, Key, Recorder};
 use sublease::timer::TokioTimer;
 use sublease::Pool;
 
-const GRACE: Duration = Duration::from_millis(30);
+const GRACE: Duration = Duration::from_millis(250);
 const TOPIC: Key = "sensors/temp";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -49,11 +62,11 @@ async fn a_release_inside_the_grace_window_is_cancelled() {
         .timer(TokioTimer::new())
         .build();
 
-    for _ in 0..10 {
+    for _ in 0..5 {
         let lease = pool.lease(TOPIC).unwrap();
-        tokio::time::sleep(GRACE / 5).await;
+        tokio::time::sleep(GRACE / 10).await;
         drop(lease);
-        tokio::time::sleep(GRACE / 5).await;
+        tokio::time::sleep(GRACE / 10).await;
     }
 
     assert_eq!(

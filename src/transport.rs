@@ -83,8 +83,15 @@ pub trait Transport: Send + Sync + 'static {
     /// Establish the upstream subscription for `key`.
     ///
     /// Called exactly once per `0 -> 1` refcount transition — never for a key
-    /// that is already subscribed, including one whose teardown is merely
-    /// pending.
+    /// the pool believes is already subscribed, including one whose teardown is
+    /// merely pending.
+    ///
+    /// The one way that belief goes stale is a failed [`unsubscribe`]: the pool
+    /// forgets the key, so a later lease calls this again for a subscription
+    /// the upstream may still hold. If yours is not idempotent, reconcile from
+    /// the error sink rather than assuming this is never called twice.
+    ///
+    /// [`unsubscribe`]: Transport::unsubscribe
     ///
     /// # Errors
     ///
@@ -103,7 +110,12 @@ pub trait Transport: Send + Sync + 'static {
     /// # Errors
     ///
     /// Delivered to the pool's error sink, since there is no caller. Returning
-    /// `Err` means the upstream subscription should be assumed to still exist.
+    /// `Err` means the upstream subscription should be assumed to still exist —
+    /// but the pool drops its entry either way, so pool and upstream are now
+    /// out of sync and only you can fix it. A later [`subscribe`] for the same
+    /// key will follow, as a first subscribe rather than a repair.
+    ///
+    /// [`subscribe`]: Transport::subscribe
     ///
     /// [`Duration::ZERO`]: std::time::Duration::ZERO
     fn unsubscribe(&self, key: &Self::Key) -> Result<(), Self::Error>;
