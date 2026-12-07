@@ -7,9 +7,9 @@ use std::hash::Hash;
 /// The thing whose subscriptions are being reference-counted.
 ///
 /// One implementation covers one upstream: an MQTT client, a UPnP/GENA event
-/// subscriber, a Postgres `LISTEN` connection, a `notify` watcher, a Phoenix
-/// socket. The pool never looks at the data a subscription produces — only at
-/// whether the subscription should exist.
+/// subscriber, a Postgres `LISTEN` connection, a `notify` watcher. The pool
+/// never looks at the data a subscription produces — only at whether the
+/// subscription should exist.
 ///
 /// # Contract
 ///
@@ -65,8 +65,8 @@ use std::hash::Hash;
 /// first attempt.
 ///
 /// A failing `unsubscribe` has no caller to return to (it happens from `Drop`
-/// or from a timer), so it is delivered to the pool's error sink instead. See
-/// [`crate::error`].
+/// or from a timer), so it is delivered to the pool's
+/// [`on_error`](crate::Builder::on_error) sink instead.
 ///
 /// [`Pool::lease`]: crate::Pool::lease
 pub trait Transport: Send + Sync + 'static {

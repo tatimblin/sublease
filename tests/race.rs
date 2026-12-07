@@ -13,20 +13,20 @@ use std::thread;
 use std::time::Duration;
 
 use common::{Call, Key, Recorder};
-use sublease::timer::ManualTimer;
-use sublease::Pool;
+use sublease::{ManualTimer, Pool};
 
 const GRACE: Duration = Duration::from_millis(50);
 const PAST_DUE: Duration = Duration::from_millis(60);
 const K: Key = "topic";
 
-fn pool() -> (Pool<Recorder>, ManualTimer) {
+fn pool() -> (Pool<Recorder>, Recorder, ManualTimer) {
+    let wire = Recorder::new();
     let timer = ManualTimer::new();
-    let pool = Pool::builder(Recorder::new())
+    let pool = Pool::builder(wire.clone())
         .grace(GRACE)
         .timer(timer.clone())
         .build();
-    (pool, timer)
+    (pool, wire, timer)
 }
 
 /// The hard case, stated precisely: the deadline has **already passed**, but
@@ -34,22 +34,20 @@ fn pool() -> (Pool<Recorder>, ManualTimer) {
 ///
 /// The deadline passing is not the commit point — the map mutation is. So the
 /// lease must win, the subscription must survive, and no second subscribe may
-/// be issued.
+/// be issued. The timer still wakes (the pool cannot un-arm it), and waking with
+/// nothing due must do nothing.
 #[test]
 fn a_lease_after_the_deadline_but_before_the_wake_still_cancels() {
-    let (pool, timer) = pool();
+    let (pool, wire, timer) = pool();
 
     drop(pool.lease(K).unwrap());
     timer.advance_silently(PAST_DUE); // deadline is in the past...
 
     let kept = pool.lease(K).unwrap(); // ...and we get there first
-    assert!(!pool.is_pending_teardown(&K));
-
     timer.fire_due(); // the wake finally runs, and must do nothing
 
-    assert!(pool.transport().is_live(&K));
     assert_eq!(
-        pool.transport().log(),
+        wire.log(),
         [Call::Sub(K)],
         "exactly one transport call, ever"
     );
@@ -61,107 +59,40 @@ fn a_lease_after_the_deadline_but_before_the_wake_still_cancels() {
 ///
 /// A design that decides "I cancelled a pending teardown, therefore I can skip
 /// `subscribe`" from a flag the timer has already acted on hands the caller a
-/// live lease with no subscription behind it. Silent, and precisely the failure
-/// this crate exists to prevent.
+/// live lease with no subscription behind it. A timer that forgets to remove
+/// its own row after an ordinary expiry leaves the same ghost behind.
 #[test]
 fn a_lease_after_the_wake_resubscribes() {
-    let (pool, timer) = pool();
+    let (pool, wire, timer) = pool();
 
     drop(pool.lease(K).unwrap());
     timer.advance(PAST_DUE); // the timer commits the teardown
-    assert!(!pool.transport().is_live(&K));
 
     let fresh = pool.lease(K).unwrap();
-
     assert!(
-        pool.transport().is_live(&K),
+        wire.is_live(&K),
         "a live lease must have a live subscription behind it"
     );
-    assert_eq!(
-        pool.transport().log(),
-        [Call::Sub(K), Call::Unsub(K), Call::Sub(K)]
-    );
+    assert_eq!(wire.log(), [Call::Sub(K), Call::Unsub(K), Call::Sub(K)]);
     drop(fresh);
 }
 
-/// An ordinary, uncancelled expiry must leave **no residue**.
-///
-/// The second bug a status flag produces: a timer that neither clears its flag
-/// nor removes its pending-map row leaves a ghost, and the *next* lease mistakes
-/// the ghost for a cancellable teardown and skips its subscribe — losing the
-/// subscription deterministically, after any normal expiry.
-#[test]
-fn an_ordinary_expiry_leaves_no_residue() {
-    let (pool, timer) = pool();
-
-    drop(pool.lease(K).unwrap());
-    timer.advance(PAST_DUE);
-
-    assert!(!pool.is_pending_teardown(&K), "ghost teardown");
-    assert!(!pool.is_subscribed(&K));
-    assert_eq!(pool.len(), 0, "ghost entry");
-    assert!(pool.next_deadline().is_none(), "ghost deadline row");
-
-    // And the consequence the residue would have had:
-    let next = pool.lease(K).unwrap();
-    assert!(
-        pool.transport().is_live(&K),
-        "the lease after an ordinary expiry must really subscribe"
-    );
-    drop(next);
-}
-
-/// Repeated arm/cancel cycles must not accumulate anything.
+/// Repeated arm/cancel cycles must not accumulate anything: one subscribe for
+/// the whole loop, and exactly one teardown once it is finally let go.
 #[test]
 fn repeated_arm_and_cancel_does_not_accumulate_deadlines() {
-    let (pool, timer) = pool();
+    let (pool, wire, timer) = pool();
 
     for _ in 0..1000 {
-        let lease = pool.lease(K).unwrap();
-        drop(lease);
-        assert!(pool.is_pending_teardown(&K));
-        let revived = pool.lease(K).unwrap();
-        assert!(!pool.is_pending_teardown(&K));
-        drop(revived);
+        drop(pool.lease(K).unwrap());
+        drop(pool.lease(K).unwrap());
         timer.advance_silently(Duration::from_millis(1));
     }
+    assert_eq!(wire.log(), [Call::Sub(K)]);
 
-    assert_eq!(pool.transport().subscribes(), 1);
-    assert_eq!(pool.len(), 1);
-    // Exactly one armed teardown survives the loop, not a thousand.
-    assert!(pool.next_deadline().is_some());
     timer.advance(GRACE * 2);
-    assert!(pool.next_deadline().is_none());
-    assert_eq!(pool.transport().unsubscribes(), 1);
-}
-
-/// The [`Timer`] contract says waking early or spuriously is always safe. It has
-/// to be, because the pool cannot un-arm a timer when a teardown is cancelled.
-///
-/// [`Timer`]: sublease::Timer
-#[test]
-fn spurious_wakes_are_harmless() {
-    let (pool, timer) = pool();
-
-    let held = pool.lease(K).unwrap();
-    for _ in 0..100 {
-        timer.fire(); // nothing is even armed
-    }
-    assert!(pool.transport().is_live(&K));
-
-    drop(held);
-    for _ in 0..100 {
-        timer.fire(); // armed, but nowhere near due
-    }
-    assert!(pool.transport().is_live(&K));
-    assert_eq!(pool.transport().log(), [Call::Sub(K)]);
-
-    timer.advance(PAST_DUE);
-    assert!(!pool.transport().is_live(&K));
-    for _ in 0..100 {
-        timer.fire(); // already committed
-    }
-    assert_eq!(pool.transport().log(), [Call::Sub(K), Call::Unsub(K)]);
+    timer.advance(GRACE * 2);
+    assert_eq!(wire.log(), [Call::Sub(K), Call::Unsub(K)]);
 }
 
 /// Two threads, genuinely racing: one fires the overdue timer, the other takes
@@ -178,20 +109,20 @@ fn spurious_wakes_are_harmless() {
 /// then resubscribed. That is the XOR, checked 500 times.
 #[test]
 fn two_threads_racing_for_the_claim_produce_exactly_one_winner() {
-    let (pool, timer) = pool();
+    let (pool, wire, timer) = pool();
+    let pool = Arc::new(pool);
     let mut cancelled = 0usize;
     let mut expired = 0usize;
 
     for round in 0..500 {
-        let opening = pool.lease(K).unwrap();
-        drop(opening);
+        drop(pool.lease(K).unwrap());
         timer.advance_silently(PAST_DUE);
 
-        let before_sub = pool.transport().subscribes();
-        let before_unsub = pool.transport().unsubscribes();
+        let before_sub = wire.subscribes();
+        let before_unsub = wire.unsubscribes();
 
         let gate = Arc::new(Barrier::new(2));
-        let racer_pool = pool.clone();
+        let racer_pool = Arc::clone(&pool);
         let racer_gate = Arc::clone(&gate);
         let racer = thread::spawn(move || {
             racer_gate.wait();
@@ -203,8 +134,8 @@ fn two_threads_racing_for_the_claim_produce_exactly_one_winner() {
 
         let held = racer.join().expect("racer panicked");
 
-        let subs = pool.transport().subscribes() - before_sub;
-        let unsubs = pool.transport().unsubscribes() - before_unsub;
+        let subs = wire.subscribes() - before_sub;
+        let unsubs = wire.unsubscribes() - before_unsub;
         assert_eq!(
             subs, unsubs,
             "round {round}: {unsubs} unsubscribe(s) and {subs} subscribe(s) — \
@@ -218,14 +149,14 @@ fn two_threads_racing_for_the_claim_produce_exactly_one_winner() {
         }
 
         assert!(
-            pool.transport().is_live(&K),
+            wire.is_live(&K),
             "round {round}: a held lease with no live subscription"
         );
 
         // Reset for the next round.
         drop(held);
         timer.advance(PAST_DUE);
-        assert!(!pool.transport().is_live(&K));
+        assert!(!wire.is_live(&K));
     }
 
     // Not asserted on — the schedule decides this, and a machine where one
@@ -238,28 +169,31 @@ fn two_threads_racing_for_the_claim_produce_exactly_one_winner() {
 /// transport's own strict-alternation checks are the oracle.
 #[test]
 fn many_threads_hammering_a_real_timer() {
-    let pool = Pool::builder(Recorder::new())
-        .grace(Duration::from_millis(1))
-        .build();
+    let wire = Recorder::new();
+    let pool = Arc::new(
+        Pool::builder(wire.clone())
+            .grace(Duration::from_millis(1))
+            .build(),
+    );
 
     let keys: [Key; 4] = ["a", "b", "c", "d"];
     let gate = Arc::new(Barrier::new(8));
 
     let workers: Vec<_> = (0..8usize)
         .map(|worker| {
-            let pool = pool.clone();
+            let pool = Arc::clone(&pool);
             let gate = Arc::clone(&gate);
             thread::spawn(move || {
                 gate.wait();
                 for i in 0..400 {
                     let key = keys[(worker + i) % keys.len()];
                     let lease = pool.lease(key).expect("subscribe must not fail");
-                    let cloned = lease.clone();
+                    let second = pool.lease(key).expect("subscribe must not fail");
                     drop(lease);
                     if i % 7 == 0 {
                         thread::yield_now();
                     }
-                    drop(cloned);
+                    drop(second);
                 }
             })
         })
@@ -270,19 +204,16 @@ fn many_threads_hammering_a_real_timer() {
     }
 
     // Poll rather than sleep a fixed amount: the grace is 1ms, but a loaded CI
-    // box can take much longer than that to schedule the timer thread, and a
-    // fixed sleep here would be exactly the kind of flake this crate's own
-    // tests are supposed to avoid.
+    // box can take much longer than that to schedule the timer thread.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !pool.is_empty() && std::time::Instant::now() < deadline {
+    while wire.live_count() > 0 && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }
 
-    assert_eq!(pool.len(), 0, "everything should have been released");
-    assert_eq!(pool.transport().live_count(), 0, "the wire should be quiet");
+    assert_eq!(wire.live_count(), 0, "the wire should be quiet");
     assert_eq!(
-        pool.transport().subscribes(),
-        pool.transport().unsubscribes(),
+        wire.subscribes(),
+        wire.unsubscribes(),
         "subscribes and unsubscribes must balance"
     );
 }

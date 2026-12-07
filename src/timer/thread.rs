@@ -1,37 +1,19 @@
-use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use super::{Timer, Wake};
+use super::sealed::Sealed;
+use super::Wake;
 
-/// The default [`Timer`]: one dedicated OS thread per pool, however many
+/// The default timer: one dedicated OS thread per pool, however many
 /// teardowns are pending.
 ///
 /// The thread sleeps on a [`Condvar`] until the pool's earliest deadline, wakes,
 /// hands control back to the pool, and sleeps again. It holds only a weak
 /// reference to the pool, so it never keeps one alive; dropping the timer
-/// stops the thread.
-///
-/// # Why a whole thread
-///
-/// Because [`Transport::unsubscribe`] runs on it. A dedicated thread means a
-/// transport that blocks delays other teardowns and *nothing else*. Sharing the
-/// thread with an async runtime makes teardown timing hostage to transport
-/// health — see the [module docs](crate::timer).
-///
-/// # One timer, one pool
-///
-/// The timer tracks a single deadline and a single pool, so it is not
-/// [`Clone`] and cannot be handed to a second pool:
-///
-/// ```compile_fail
-/// let timer = sublease::ThreadTimer::new();
-/// let _second = timer.clone();
-/// ```
-///
-/// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
-pub struct ThreadTimer {
+/// stops the thread. A dedicated thread means a transport that blocks delays
+/// other teardowns and nothing else.
+pub(crate) struct ThreadTimer {
     shared: Arc<Shared>,
     handle: Option<JoinHandle<()>>,
 }
@@ -59,8 +41,7 @@ impl ThreadTimer {
     ///
     /// The thread is named `sublease-timer` so it is identifiable in a profiler
     /// or a crash dump.
-    #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
@@ -76,23 +57,7 @@ impl ThreadTimer {
     }
 }
 
-impl Default for ThreadTimer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl fmt::Debug for ThreadTimer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = lock(&self.shared.state);
-        f.debug_struct("ThreadTimer")
-            .field("deadline", &state.deadline)
-            .field("stopped", &state.stop)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Timer for ThreadTimer {
+impl Sealed for ThreadTimer {
     fn schedule(&self, deadline: Instant, wake: Wake) {
         {
             let mut state = lock(&self.shared.state);

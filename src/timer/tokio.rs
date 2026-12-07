@@ -4,9 +4,10 @@ use std::time::Instant;
 
 use tokio::sync::mpsc::{self, UnboundedSender};
 
-use super::{Timer, Wake};
+use super::sealed::Sealed;
+use super::Wake;
 
-/// A [`Timer`] driven by one Tokio task instead of a thread.
+/// A [`Timer`](crate::Timer) driven by one Tokio task instead of a thread.
 ///
 /// Requires the `tokio` feature. One task total, regardless of how many
 /// teardowns are pending — the pool keeps the queue; this only sleeps until the
@@ -21,9 +22,9 @@ use super::{Timer, Wake};
 /// worst possible time for subscriptions to start leaking.
 ///
 /// So use `TokioTimer` only when `unsubscribe` is genuinely non-blocking
-/// (enqueue-and-return; see [`Transport`]). Otherwise use the default
-/// [`ThreadTimer`], which works perfectly well inside an async application and
-/// isolates the blocking call on a thread that does nothing else.
+/// (enqueue-and-return; see [`Transport`]). Otherwise use the default timer,
+/// a dedicated thread, which works perfectly well inside an async application
+/// and isolates the blocking call on a thread that does nothing else.
 ///
 /// # One timer, one pool
 ///
@@ -32,14 +33,13 @@ use super::{Timer, Wake};
 ///
 /// ```compile_fail
 /// # #[tokio::main(flavor = "current_thread")] async fn main() {
-/// let timer = sublease::timer::TokioTimer::new();
+/// let timer = sublease::TokioTimer::new();
 /// let _second = timer.clone();
 /// # }
 /// ```
 ///
 /// [`Transport`]: crate::Transport
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
-/// [`ThreadTimer`]: super::ThreadTimer
 pub struct TokioTimer {
     shared: Arc<Mutex<State>>,
     /// Dropping the sender closes the receiver, which is how the task learns
@@ -119,12 +119,6 @@ impl TokioTimer {
     }
 }
 
-impl Default for TokioTimer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl fmt::Debug for TokioTimer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = lock(&self.shared);
@@ -134,7 +128,7 @@ impl fmt::Debug for TokioTimer {
     }
 }
 
-impl Timer for TokioTimer {
+impl Sealed for TokioTimer {
     fn schedule(&self, deadline: Instant, wake: Wake) {
         {
             let mut state = lock(&self.shared);

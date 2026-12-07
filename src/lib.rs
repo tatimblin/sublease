@@ -5,8 +5,8 @@
 //! application's interest**. UPnP/GENA gives you one subscription per
 //! `(device, service)` when you care about one property. MQTT gives you one per
 //! topic when three components each care about a different field in its
-//! payload. The same shape shows up in WebSocket and Phoenix channel joins,
-//! Postgres `LISTEN`, SSE, gRPC server-streams, and `notify` directory watches.
+//! payload. The same shape shows up in WebSocket channel joins, Postgres
+//! `LISTEN`, SSE, and `notify` directory watches.
 //!
 //! The obvious implementation — subscribe when a component mounts, unsubscribe
 //! when it unmounts — has two bugs. This crate exists to prevent both.
@@ -22,29 +22,32 @@
 //! is [`Drop`] and cannot be forgotten.
 //!
 //! ```
-//! # use std::sync::Mutex;
+//! # use std::sync::{Arc, Mutex};
+//! # use std::time::Duration;
 //! # use sublease::{Pool, Transport};
-//! # #[derive(Default)]
-//! # struct Broker(Mutex<Vec<&'static str>>);
+//! # #[derive(Clone, Default)]
+//! # struct Broker(Arc<Mutex<Vec<String>>>);
 //! # impl Transport for Broker {
 //! #     type Key = &'static str;
 //! #     type Error = std::convert::Infallible;
 //! #     fn subscribe(&self, k: &&'static str) -> Result<(), Self::Error> {
-//! #         self.0.lock().unwrap().push(*k); Ok(())
+//! #         self.0.lock().unwrap().push(format!("SUBSCRIBE {k}")); Ok(())
 //! #     }
 //! #     fn unsubscribe(&self, k: &&'static str) -> Result<(), Self::Error> {
-//! #         self.0.lock().unwrap().retain(|t| t != k); Ok(())
+//! #         self.0.lock().unwrap().push(format!("UNSUBSCRIBE {k}")); Ok(())
 //! #     }
 //! # }
-//! # let pool = Pool::builder(Broker::default()).grace(std::time::Duration::ZERO).build();
+//! # let broker = Broker::default();
+//! # let wire = || broker.0.lock().unwrap().clone();
+//! # let pool = Pool::builder(broker.clone()).grace(Duration::ZERO).build();
 //! let a = pool.lease("home/+/temperature")?;
-//! let b = pool.lease("home/+/temperature")?;   // one SUBSCRIBE, two holders
+//! let b = pool.lease("home/+/temperature")?;  // one SUBSCRIBE, two holders
 //!
-//! drop(a);                                     // A unmounts...
-//! assert!(pool.is_subscribed(&"home/+/temperature"));  // ...B is unaffected
+//! drop(a);                                    // A unmounts...
+//! assert_eq!(wire(), ["SUBSCRIBE home/+/temperature"]);  // ...B is unaffected
 //!
-//! drop(b);
-//! assert!(!pool.is_subscribed(&"home/+/temperature")); // now it goes
+//! drop(b);                                    // now it goes
+//! assert_eq!(wire().last().unwrap(), "UNSUBSCRIBE home/+/temperature");
 //! # Ok::<(), std::convert::Infallible>(())
 //! ```
 //!
@@ -60,11 +63,11 @@
 //! network traffic at all.
 //!
 //! ```
-//! # use std::sync::Mutex;
+//! # use std::sync::{Arc, Mutex};
 //! # use std::time::Duration;
-//! # use sublease::{timer::ManualTimer, Pool, Transport};
-//! # #[derive(Default)]
-//! # struct Broker(Mutex<usize>);
+//! # use sublease::{ManualTimer, Pool, Transport};
+//! # #[derive(Clone, Default)]
+//! # struct Broker(Arc<Mutex<usize>>);
 //! # impl Transport for Broker {
 //! #     type Key = &'static str;
 //! #     type Error = std::convert::Infallible;
@@ -73,8 +76,9 @@
 //! #     }
 //! #     fn unsubscribe(&self, _: &&'static str) -> Result<(), Self::Error> { Ok(()) }
 //! # }
+//! # let broker = Broker::default();
 //! let timer = ManualTimer::new();
-//! let pool = Pool::builder(Broker::default())
+//! let pool = Pool::builder(broker.clone())
 //!     .grace(Duration::from_millis(50))
 //!     .timer(timer.clone())
 //!     .build();
@@ -85,7 +89,7 @@
 //!     drop(handle);
 //! }
 //!
-//! assert_eq!(*pool.transport().0.lock().unwrap(), 1, "one SUBSCRIBE for 60 frames");
+//! assert_eq!(*broker.0.lock().unwrap(), 1, "one SUBSCRIBE for 60 frames");
 //! # Ok::<(), std::convert::Infallible>(())
 //! ```
 //!
@@ -118,7 +122,7 @@
 //!
 //! let pool = Pool::builder(Mqtt {})
 //!     .grace(Duration::from_millis(250))
-//!     .on_error(|e| eprintln!("leaked subscription: {}", e.key))
+//!     .on_error(|e| eprintln!("leaked subscription: {e}"))
 //!     .build();
 //!
 //! let lease = pool.lease("home/+/temperature".to_owned())?;
@@ -135,45 +139,11 @@
 //! acquire, release, arm, cancel, commit — happens inside it, including the
 //! [`Transport`] call itself. There is no task, thread, or allocation per
 //! pending teardown; a [`Timer`] is only a wake-up source that is told the
-//! earliest deadline. Waking it early or spuriously is harmless by
-//! construction.
+//! earliest deadline.
 //!
 //! That structure is what makes the cancel-versus-expiry race a non-event:
 //! cancellation removes a row from the deadline map, commitment pops the same
-//! row, and both hold the same lock — so exactly one can win, and the loser
-//! observes a state where its own work is already impossible. See
-//! [`Pool::lease`] and `PLAN.md` in the repository.
-//!
-//! # Time
-//!
-//! By default a [`ThreadTimer`] runs one dedicated OS thread per pool, however
-//! many teardowns are pending. Each pool needs its own timer. Alternatives:
-//!
-//! - [`PollTimer`] — no thread at all; you call [`Pool::poll_expired`] from a
-//!   loop you already have.
-//! - [`TokioTimer`](timer::TokioTimer) — one task instead of a thread
-//!   (`tokio` feature). Read its docs first: it runs `unsubscribe` on the
-//!   runtime.
-//! - [`ManualTimer`] — a virtual clock for tests that must not sleep.
-//!
-//! # Not a connection pool
-//!
-//! `bb8`, `deadpool` and `r2d2` manage *interchangeable* resources and hand out
-//! *exclusive* access to one of N. This manages *keyed, non-interchangeable*
-//! resources and hands out *shared* access to the one you asked for. "Give me
-//! any connection" versus "give me the subscription for this topic, and keep it
-//! alive while anyone still wants it". If you want a database connection, use
-//! `deadpool`.
-//!
-//! # Why a timer, and not an owned handle
-//!
-//! Rust's usual answer to "keep the upstream alive past zero consumers" is
-//! ownership — `async_broadcast::InactiveReceiver`, `futures::WeakShared`,
-//! `flume::WeakSender`. If that fits, use it instead of this crate. It stops
-//! fitting when the gap has no lexical scope (a handle is unbounded, so
-//! something must know when to drop it) or when the key set is dynamic (a
-//! handle keeps *one* upstream alive; the map and the per-key counting are
-//! still yours).
+//! row, and both hold the same lock — so exactly one can win.
 //!
 //! # Guarantees
 //!
@@ -181,37 +151,40 @@
 //! - [`Transport::subscribe`] is called exactly once per `0 -> 1` transition
 //!   and never for a key the pool believes is already subscribed;
 //!   `unsubscribe` never for one it believes is not.
-//! - `ref_count(k) > 0` implies the pool has subscribed to `k` and not torn it
-//!   down.
+//! - [`Transport::unsubscribe`] runs under the lock [`Pool::lease`] takes, so
+//!   a lease racing a teardown waits for the whole `unsubscribe` to return
+//!   before its own `subscribe` starts.
+//! - [`Lease`]'s drop never panics, and never blocks on a lock held across
+//!   network I/O unless your own transport does.
+//! - Once the pool and every lease are gone, everything still subscribed is
+//!   torn down; nothing leaks.
 //!
 //! Every one of those is a statement about the pool's own bookkeeping, and the
-//! two views can only diverge in one place: **a failed `unsubscribe`**. The
-//! pool drops the entry regardless of the result, because there is nothing
+//! pool and the upstream can diverge in one place: **a failed `unsubscribe`**.
+//! The pool drops the entry regardless of the result, because there is nothing
 //! useful it can do with a key it cannot tear down — retrying forever would
 //! pin it, and keeping it would refuse future leases. So after a teardown
-//! returns `Err`, the upstream may still hold a subscription the pool has
-//! forgotten, and the next lease will issue a fresh `subscribe` for it. On a
+//! fails, the upstream may still hold a subscription the pool has forgotten,
+//! and the next lease will issue a fresh `subscribe` for it. On a
 //! non-idempotent upstream — GENA, MQTT — that is a second registration
-//! nothing will ever tear down. The error sink exists so you can reconcile;
-//! `cargo run --example transport_failures` walks the whole sequence.
-//! - [`Lease`]'s drop never panics and never blocks on a lock held across
-//!   network I/O unless your own transport does.
-//! - Dropping the pool tears down everything still subscribed; nothing leaks.
+//! nothing will ever tear down. The [`on_error`](Builder::on_error) sink exists
+//! so you can reconcile.
 
-#![doc(html_root_url = "https://docs.rs/sublease/0.1.0")]
 // Also declared in `[lints]` so `cargo clippy` and a vendored copy of this file
 // agree. The guarantee in the docs above should not depend on the manifest.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub mod error;
+mod error;
 mod lease;
 mod pool;
-pub mod timer;
+mod timer;
 mod transport;
 
-pub use error::{error_channel, ErrorSink, TeardownError};
+pub use error::TeardownError;
 pub use lease::Lease;
-pub use pool::{Builder, Pool, DEFAULT_GRACE};
-pub use timer::{ManualTimer, PollTimer, ThreadTimer, Timer, Wake};
+pub use pool::{Builder, Pool};
+#[cfg(feature = "tokio")]
+pub use timer::TokioTimer;
+pub use timer::{ManualTimer, Timer};
 pub use transport::Transport;

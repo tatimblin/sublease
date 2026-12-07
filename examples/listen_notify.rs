@@ -39,10 +39,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use sublease::{error_channel, Pool, Transport};
+use sublease::{Pool, Transport};
 
-/// A full second is a ridiculous debounce — a real one is tens of milliseconds,
-/// as [`sublease::DEFAULT_GRACE`] has it. It is oversized here for one reason:
+/// A full second is a ridiculous debounce — a real one is tens of milliseconds. It is oversized here for one reason:
 /// the churn loop in step 3 only means something if it finishes inside a single
 /// grace period, and a second is comfortably outside any scheduler stall a
 /// loaded CI runner can produce. The cost is that step 4 waits a real second.
@@ -155,9 +154,9 @@ impl Error for Disconnected {}
 ///
 /// The consequence, worth understanding before copying this: `subscribe`
 /// returning `Ok` means *the command is queued*, not *the server has agreed*.
-/// The pool's `is_subscribed` is therefore a statement of intent that the
-/// server catches up with. Everything this example asserts on is the server's
-/// side of that, read back after the queue has drained.
+/// The pool's view is therefore a statement of intent that the server catches
+/// up with. Everything this example asserts on is the server's side of that,
+/// read back after the queue has drained.
 struct Session {
     commands: Sender<String>,
 }
@@ -295,12 +294,14 @@ fn main() {
         threads,
     } = wire_up();
 
-    let (sink, leaks) = error_channel();
+    let (leaked, leaks) = mpsc::channel();
     let pool = Pool::builder(Session {
         commands: commands.clone(),
     })
     .grace(GRACE)
-    .on_error(sink)
+    .on_error(move |e| {
+        let _ = leaked.send(e.key);
+    })
     .build();
 
     let orders = "orders_changed".to_owned();

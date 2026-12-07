@@ -1,6 +1,6 @@
 [package]
 name = "sublease"
-version = "0.1.0"
+version = "0.2.0-dev"
 edition = "2021"
 # The core (no features) is built on 1.80 by CI's `msrv` job. The `tokio`
 # feature follows tokio's own MSRV, which is newer.
@@ -43,3 +43,5 @@ pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 # Too noisy for a crate whose every accessor is a candidate.
 must_use_candidate = "allow"
+# `Default` would be one more public impl to keep forever; `new()` is enough.
+new_without_default = "allow"
