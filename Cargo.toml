@@ -9,7 +9,7 @@ description = "Keyed, reference-counted subscription pool with RAII leases and c
 repository = "https://github.com/tatimblin/sublease"
 readme = "README.md"
 keywords = ["subscription", "refcount", "raii", "lease", "debounce"]
-categories = ["asynchronous", "concurrency", "caching"]
+categories = ["concurrency", "data-structures"]
 exclude = ["PLAN.md", "EXAMPLES_PLAN.md", "README_PLAN.md", "/.github"]
 
 [lints.rust]
