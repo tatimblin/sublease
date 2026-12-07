@@ -58,10 +58,7 @@ jobs:
           toolchain: ${{ env.PINNED_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # Both feature configurations: the `tokio` timer is a whole extra module
-      # and its lints do not get checked by the default build.
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo clippy --all-targets --all-features -- -D warnings
 
   test:
     name: test
@@ -78,26 +75,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # This crate's whole subject is timers and threads. A single-platform
       # test run would not be evidence of much.
-      - run: cargo test --all-features
-      - run: cargo test --all-features --doc
+      - run: cargo test
       # The examples carry their own assertions and are the closest thing to an
       # end-to-end test the crate has. `listen_notify` binds a loopback socket,
       # so it is worth running on every platform rather than just building.
       - run: cargo run --example listen_notify
       - run: cargo run --example two_level
-
-  no-default-features:
-    name: no-default-features
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.PINNED_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@v2
-      # `default = []` already, but this pins down that the core really does
-      # build with no optional dependency in the graph.
-      - run: cargo test --no-default-features
 
   doc:
     name: doc
@@ -108,7 +91,7 @@ jobs:
         with:
           toolchain: ${{ env.PINNED_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --all-features --no-deps
+      - run: cargo doc --no-deps
         env:
           # Broken intra-doc links are a documentation bug, and this crate
           # leans hard on cross-references.
@@ -133,8 +116,7 @@ jobs:
         with:
           toolchain: ${{ env.MSRV }}
       - uses: Swatinem/rust-cache@v2
-      # The core library only. Dev-dependencies are not part of the MSRV
-      # promise, and the `tokio` feature follows tokio's own MSRV. The `+`
+      # The library only; dev targets are not part of the MSRV promise. The `+`
       # override is what makes this job use 1.80 at all: a plain `cargo` would
       # pick up `rust-toolchain.toml`.
       - run: cargo +${{ env.MSRV }} build
@@ -152,5 +134,5 @@ jobs:
       # Advisory: a lint introduced by a newer rustc than we pin should prompt a
       # deliberate toolchain bump, not block an unrelated PR.
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all-features
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

@@ -184,7 +184,5 @@ mod transport;
 pub use error::TeardownError;
 pub use lease::Lease;
 pub use pool::{Builder, Pool};
-#[cfg(feature = "tokio")]
-pub use timer::TokioTimer;
 pub use timer::{ManualTimer, Timer};
 pub use transport::Transport;

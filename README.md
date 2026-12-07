@@ -74,7 +74,6 @@ own.
 | Timer | Needs | Use it when |
 |---|---|---|
 | default (no `.timer(..)`) | one OS thread per pool | almost always — async or not |
-| `TokioTimer` | a Tokio runtime (`tokio` feature) | your `unsubscribe` is genuinely non-blocking |
 | `ManualTimer` | nothing | tests — a virtual clock, so nothing sleeps |
 
 The default is a dedicated thread, not the caller's runtime: teardown runs
@@ -121,8 +120,7 @@ makes the race testable without sleeping (`tests/race.rs`). API docs on
 
 ## MSRV and license
 
-Rust **1.80** for the core, built in CI; raising it is a minor-version change.
-The `tokio` feature follows tokio's own MSRV. Licensed
+Rust **1.80**, built in CI; raising it is a minor-version change. Licensed
 under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))

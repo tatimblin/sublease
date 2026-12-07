@@ -2,8 +2,7 @@
 name = "sublease"
 version = "0.2.0-dev"
 edition = "2021"
-# The core (no features) is built on 1.80 by CI's `msrv` job. The `tokio`
-# feature follows tokio's own MSRV, which is newer.
+# Built on 1.80 by CI's `msrv` job.
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
 description = "Keyed, reference-counted subscription pool with RAII leases and cancellable, debounced teardown"
@@ -12,25 +11,6 @@ readme = "README.md"
 keywords = ["subscription", "refcount", "raii", "lease", "debounce"]
 categories = ["asynchronous", "concurrency", "caching"]
 exclude = ["PLAN.md", "EXAMPLES_PLAN.md", "README_PLAN.md", "/.github"]
-
-[features]
-default = []
-# Provides `timer::TokioTimer`. The core is runtime-agnostic and needs no
-# runtime at all; this only supplies an alternative wake-up source.
-tokio = ["dep:tokio"]
-
-[dependencies]
-tokio = { version = "1", optional = true, default-features = false, features = [
-    "rt",
-    "time",
-    "sync",
-] }
-
-[package.metadata.docs.rs]
-all-features = true
-
-[dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 
 [lints.rust]
 unsafe_code = "forbid"

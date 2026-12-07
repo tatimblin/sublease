@@ -10,20 +10,15 @@ use std::time::Instant;
 
 mod manual;
 mod thread;
-#[cfg(feature = "tokio")]
-mod tokio;
 
 pub use manual::ManualTimer;
 pub(crate) use thread::ThreadTimer;
-#[cfg(feature = "tokio")]
-pub use tokio::TokioTimer;
 
 /// A pool's wake-up source, passed to [`Builder::timer`].
 ///
 /// | Timer | Needs | Use it when |
 /// |---|---|---|
 /// | default (no `timer` call) | one OS thread per pool | almost always, async or not |
-/// | `TokioTimer` | a Tokio runtime (`tokio` feature) | your `unsubscribe` is genuinely non-blocking |
 /// | [`ManualTimer`] | nothing | tests |
 ///
 /// Each pool needs its own timer. This trait is sealed: the timers above are
