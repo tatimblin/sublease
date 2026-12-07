@@ -14,54 +14,27 @@ mod thread;
 pub use manual::ManualTimer;
 pub(crate) use thread::ThreadTimer;
 
-/// A pool's wake-up source, passed to [`Builder::timer`].
+/// A pool's wake-up source: the default [`ThreadTimer`] or a [`ManualTimer`].
 ///
-/// | Timer | Needs | Use it when |
-/// |---|---|---|
-/// | default (no `timer` call) | one OS thread per pool | almost always, async or not |
-/// | [`ManualTimer`] | nothing | tests |
-///
-/// Each pool needs its own timer. This trait is sealed: the timers above are
-/// the only implementations.
-///
-/// # Timer independence is a correctness property
-///
-/// A timer runs [`Transport::unsubscribe`] on whatever thread drives it. If
-/// that thread is shared with something else — notably an async runtime — a
-/// blocking `unsubscribe` takes the sharer down with it, and teardown timing
-/// becomes hostage to transport health. That is why the default is a
-/// *dedicated* thread, which works perfectly well inside an async application.
-///
-/// [`Builder::timer`]: crate::Builder::timer
-/// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
-pub trait Timer: sealed::Sealed {}
-
-impl<T: sealed::Sealed> Timer for T {}
-
-pub(crate) mod sealed {
-    use std::time::Instant;
-
-    use super::Wake;
-
-    /// What a [`Timer`](super::Timer) actually does. Private, so the pool's
-    /// wake-up protocol can change without a breaking release.
-    pub trait Sealed: Send + Sync + 'static {
-        /// The pool's notion of the current time. A virtual clock overrides
-        /// this together with `schedule`, so the two cannot disagree.
-        fn now(&self) -> Instant {
-            Instant::now()
-        }
-
-        /// Arrange for `wake.wake()` to be called at or after `deadline`.
-        ///
-        /// Called, never under the pool's lock, with the pool's earliest
-        /// pending deadline whenever that changes — including to a *later*
-        /// value when an earlier teardown was cancelled. Keep only the latest
-        /// request. Waking early, late or spuriously is safe: the pool
-        /// rechecks deadlines against `now` and does nothing if nothing is due.
-        /// Waking *never* is the one thing a timer must not do.
-        fn schedule(&self, deadline: Instant, wake: Wake);
+/// A timer runs `Transport::unsubscribe` on whatever thread drives it, which is
+/// why the default is a dedicated thread: a blocking `unsubscribe` then delays
+/// other teardowns and nothing else.
+pub(crate) trait Timer: Send + Sync + 'static {
+    /// The pool's notion of the current time. A virtual clock overrides this
+    /// together with `schedule`, so the two cannot disagree.
+    fn now(&self) -> Instant {
+        Instant::now()
     }
+
+    /// Arrange for `wake.wake()` to be called at or after `deadline`.
+    ///
+    /// Called, never under the pool's lock, with the pool's earliest pending
+    /// deadline whenever that changes — including to a *later* value when an
+    /// earlier teardown was cancelled. Keep only the latest request. Waking
+    /// early, late or spuriously is safe: the pool rechecks deadlines against
+    /// `now` and does nothing if nothing is due. Waking *never* is the one
+    /// thing a timer must not do.
+    fn schedule(&self, deadline: Instant, wake: Wake);
 }
 
 /// Implemented by the pool's shared inner state; the target of a [`Wake`].
@@ -75,8 +48,8 @@ pub(crate) trait Expire: Send + Sync + 'static {
 ///
 /// Holds only a weak reference, so a timer can never keep a pool alive. Once
 /// the pool is gone, [`wake`](Wake::wake) is a no-op.
-#[derive(Clone, Debug)]
-pub struct Wake {
+#[derive(Clone)]
+pub(crate) struct Wake {
     target: Weak<dyn Expire>,
 }
 

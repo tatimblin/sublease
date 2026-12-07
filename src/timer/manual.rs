@@ -2,8 +2,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::sealed::Sealed;
-use super::Wake;
+use super::{Timer, Wake};
 
 /// A timer with a virtual clock, for tests that must not sleep.
 ///
@@ -142,7 +141,7 @@ impl fmt::Debug for ManualTimer {
     }
 }
 
-impl Sealed for ManualTimer {
+impl Timer for ManualTimer {
     fn now(&self) -> Instant {
         self.lock().now
     }

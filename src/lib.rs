@@ -138,7 +138,7 @@
 //! teardown deadlines. Both are behind one mutex, and every transition —
 //! acquire, release, arm, cancel, commit — happens inside it, including the
 //! [`Transport`] call itself. There is no task, thread, or allocation per
-//! pending teardown; a [`Timer`] is only a wake-up source that is told the
+//! pending teardown; the timer is only a wake-up source that is told the
 //! earliest deadline.
 //!
 //! That structure is what makes the cancel-versus-expiry race a non-event:
@@ -184,5 +184,5 @@ mod transport;
 pub use error::TeardownError;
 pub use lease::Lease;
 pub use pool::{Builder, Pool};
-pub use timer::{ManualTimer, Timer};
+pub use timer::ManualTimer;
 pub use transport::Transport;

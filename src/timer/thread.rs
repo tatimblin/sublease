@@ -2,8 +2,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use super::sealed::Sealed;
-use super::Wake;
+use super::{Timer, Wake};
 
 /// The default timer: one dedicated OS thread per pool, however many
 /// teardowns are pending.
@@ -62,7 +61,7 @@ impl ThreadTimer {
     }
 }
 
-impl Sealed for ThreadTimer {
+impl Timer for ThreadTimer {
     fn schedule(&self, deadline: Instant, wake: Wake) {
         {
             let mut state = lock(&self.shared.state);

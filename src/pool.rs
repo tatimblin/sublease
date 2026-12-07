@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::TeardownError;
 use crate::lease::Lease;
-use crate::timer::{Expire, ThreadTimer, Timer, Wake};
+use crate::timer::{Expire, ManualTimer, ThreadTimer, Timer, Wake};
 use crate::transport::Transport;
 
 /// Grace period used when [`Builder::grace`] is not called.
@@ -316,13 +316,11 @@ impl<T: Transport> Builder<T> {
         self
     }
 
-    /// Supply the wake-up source.
-    ///
-    /// Defaults to a dedicated thread per pool, which runs
-    /// [`Transport::unsubscribe`] and nothing else. See [`Timer`] for the
-    /// alternatives.
+    /// Drive the pool's teardowns from a [`ManualTimer`] instead of the
+    /// default: a dedicated thread per pool that runs
+    /// [`Transport::unsubscribe`] and nothing else.
     #[must_use]
-    pub fn timer(mut self, timer: impl Timer) -> Self {
+    pub fn timer(mut self, timer: ManualTimer) -> Self {
         self.timer = Some(Box::new(timer));
         self
     }
