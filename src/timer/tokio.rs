@@ -86,33 +86,30 @@ impl TokioTimer {
                     continue;
                 };
 
-                let sleep = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
-                tokio::select! {
-                    () = sleep => {
-                        let wake = {
-                            let mut state = lock(&task_state);
-                            // Only act if this is still the deadline we were
-                            // asked for; a newer `schedule` supersedes us.
-                            if state.deadline == Some(deadline) {
-                                state.deadline = None;
-                                state.wake.clone()
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(wake) = wake {
-                            if let Some(next) = wake.wake() {
-                                let mut state = lock(&task_state);
-                                if state.deadline.is_none() {
-                                    state.deadline = Some(next);
-                                }
-                            }
-                        }
+                // Sleep until the deadline, or until `schedule` nudges us to
+                // re-read it.
+                let until = tokio::time::Instant::from_std(deadline);
+                match tokio::time::timeout_at(until, rx.recv()).await {
+                    Ok(Some(())) => continue,
+                    Ok(None) => return,
+                    Err(_elapsed) => {}
+                }
+
+                let wake = {
+                    let mut state = lock(&task_state);
+                    // Only act if this is still the deadline we were asked
+                    // for; a newer `schedule` supersedes us.
+                    if state.deadline == Some(deadline) {
+                        state.deadline = None;
+                        state.wake.clone()
+                    } else {
+                        None
                     }
-                    nudged = rx.recv() => {
-                        if nudged.is_none() {
-                            return;
-                        }
+                };
+                if let Some(next) = wake.and_then(|wake| wake.wake()) {
+                    let mut state = lock(&task_state);
+                    if state.deadline.is_none() {
+                        state.deadline = Some(next);
                     }
                 }
             }
