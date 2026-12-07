@@ -72,7 +72,8 @@ use std::hash::Hash;
 /// Because `unsubscribe` runs under the lock `lease` takes, a lease that races
 /// a teardown always writes after that teardown has cleared, never before.
 /// Never hold a lock that `unsubscribe` takes across `lease()` or a `Lease`
-/// drop: either can call `unsubscribe` and deadlock on it.
+/// drop: `lease()` waits for any `unsubscribe` in progress, and a `Lease` drop
+/// can call one, so either deadlocks on it.
 ///
 /// # Errors
 ///

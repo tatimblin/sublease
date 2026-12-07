@@ -154,11 +154,13 @@
 //! - [`Transport::unsubscribe`] runs under the lock [`Pool::lease`] takes, so
 //!   a lease racing a teardown waits for the whole `unsubscribe` to return
 //!   before its own `subscribe` starts.
-//! - [`Lease`]'s drop never panics, and never blocks on a lock held across
-//!   network I/O unless your own transport does.
+//! - [`Lease`]'s drop never panics (unless a [`ManualTimer`] is misused across
+//!   two pools), and never blocks on a lock held across network I/O unless
+//!   your own transport does.
 //! - Once the pool and every lease are gone, everything still subscribed is
-//!   torn down, inline on the thread that dropped the last of them; nothing
-//!   leaks. That last drop also waits for the timer thread to exit. Only then
+//!   torn down, inline on the thread that dropped the last of them (or, if
+//!   the timer thread is mid-teardown, on that thread); nothing leaks. A last
+//!   drop on any other thread also waits for the timer thread to exit. Only then
 //!   is the transport dropped, so its `Drop` means "no more calls".
 //!
 //! Every one of those is a statement about the pool's own bookkeeping, and the

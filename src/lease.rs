@@ -20,17 +20,20 @@ use crate::transport::Transport;
 /// Drop is the entire release API — there is no `release()` to forget to call,
 /// which is the point. With a non-zero grace, drop does a hash-map update and
 /// at most one timer call; with [`Duration::ZERO`] it calls
-/// [`Transport::unsubscribe`] inline. It never panics.
+/// [`Transport::unsubscribe`] inline. It never panics, unless a
+/// [`ManualTimer`] is misused across two pools.
 ///
 /// A `Lease` that outlives its [`Pool`] is fine: the pool's state is kept alive
 /// by the leases themselves. But if it is the last one, its drop is the pool's
 /// final teardown: every key still subscribed is unsubscribed inline, and the
-/// drop waits for the timer thread to exit.
+/// drop waits for the timer thread to exit. (If the timer thread is itself
+/// mid-teardown, it does the final teardown instead; see [`Pool`].)
 ///
 /// [`Pool`]: crate::Pool
 /// [`Pool::lease`]: crate::Pool::lease
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
 /// [`Duration::ZERO`]: std::time::Duration::ZERO
+/// [`ManualTimer`]: crate::ManualTimer
 #[must_use = "a Lease is the subscription; dropping it immediately starts the grace period"]
 pub struct Lease<T: Transport> {
     inner: Arc<Inner<T>>,
