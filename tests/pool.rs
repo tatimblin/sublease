@@ -253,7 +253,7 @@ fn unsubscribe_failure_reaches_the_error_sink() {
         .try_recv()
         .expect("a failed teardown must be reported");
     assert_eq!(reported.key, TOPIC);
-    assert_eq!(reported.error, Blew);
+    assert_eq!(reported.error, Some(Blew));
 
     // The pool still drops the key: it has no way to retry, and pretending the
     // subscription is healthy would be worse than reporting it.
@@ -381,4 +381,71 @@ fn accessors_report_what_they_say_they_do() {
     timer.advance(GRACE * 2);
     assert!(pool.is_empty());
     assert!(!pool.is_pending_teardown(&TOPIC));
+}
+
+/// Records what it tears down, and panics on the key `"boom"`.
+#[derive(Clone, Default)]
+struct Panicky(std::sync::Arc<std::sync::Mutex<Vec<Key>>>);
+
+impl sublease::Transport for Panicky {
+    type Key = Key;
+    type Error = Blew;
+
+    fn subscribe(&self, _: &Key) -> Result<(), Blew> {
+        Ok(())
+    }
+
+    fn unsubscribe(&self, key: &Key) -> Result<(), Blew> {
+        assert_ne!(*key, "boom", "unsubscribe panicked on purpose");
+        self.0.lock().unwrap().push(key);
+        Ok(())
+    }
+}
+
+/// A panicking `unsubscribe` is a failed teardown on every path that calls it:
+/// the timer's batch, an immediate (zero-grace) release, and the pool's drop.
+/// It is reported, nothing unwinds out of the pool, and the rest of the batch
+/// still runs.
+#[test]
+fn a_panicking_unsubscribe_is_reported_and_the_batch_finishes() {
+    let build = |grace, timer: ManualTimer| {
+        let (tx, panicked) = std::sync::mpsc::channel();
+        let torn_down = Panicky::default();
+        let pool = Pool::builder(torn_down.clone())
+            .grace(grace)
+            .timer(timer)
+            .on_error(move |e: TeardownError<Key, Blew>| {
+                assert!(e.error.is_none());
+                tx.send(e.key).unwrap();
+            })
+            .build();
+        (pool, torn_down, panicked)
+    };
+
+    // The timer's batch: "boom" is due first, "after" in the same wake.
+    let timer = ManualTimer::new();
+    let (pool, torn_down, panicked) = build(GRACE, timer.clone());
+    drop(pool.lease("boom").unwrap());
+    drop(pool.lease("after").unwrap());
+    timer.advance(GRACE * 2);
+    assert_eq!(panicked.try_recv(), Ok("boom"));
+    assert_eq!(*torn_down.0.lock().unwrap(), ["after"]);
+
+    // The pool still works afterwards.
+    drop(pool.lease("later").unwrap());
+    timer.advance(GRACE * 2);
+    assert_eq!(*torn_down.0.lock().unwrap(), ["after", "later"]);
+
+    // Zero grace: the panic would otherwise unwind out of `Lease::drop`.
+    let (pool, _, panicked) = build(Duration::ZERO, ManualTimer::new());
+    drop(pool.lease("boom").unwrap());
+    assert_eq!(panicked.try_recv(), Ok("boom"));
+
+    // The pool's own drop tears down whatever is left.
+    let (pool, torn_down, panicked) = build(GRACE, ManualTimer::new());
+    drop(pool.lease("boom").unwrap());
+    drop(pool.lease("after").unwrap());
+    drop(pool);
+    assert_eq!(panicked.try_recv(), Ok("boom"));
+    assert_eq!(*torn_down.0.lock().unwrap(), ["after"]);
 }

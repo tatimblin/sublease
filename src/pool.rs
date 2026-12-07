@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -167,12 +168,8 @@ impl<T: Transport, Tm: Timer> Inner<T, Tm> {
             if self.grace.is_zero() {
                 // No debounce configured: commit here, synchronously, and never
                 // involve the timer at all.
-                state.entries.remove(key);
-                if let Err(error) = self.transport.unsubscribe(key) {
-                    errors.push(TeardownError {
-                        key: key.clone(),
-                        error,
-                    });
+                if let Some((key, _)) = state.entries.remove_entry(key) {
+                    tear_down(&self.transport, key, &mut errors);
                 }
                 None
             } else {
@@ -221,9 +218,7 @@ impl<T: Transport, Tm: Timer> Inner<T, Tm> {
                 }
 
                 state.entries.remove(&key);
-                if let Err(error) = self.transport.unsubscribe(&key) {
-                    errors.push(TeardownError { key, error });
-                }
+                tear_down(&self.transport, key, &mut errors);
             }
 
             state.earliest()
@@ -231,6 +226,24 @@ impl<T: Transport, Tm: Timer> Inner<T, Tm> {
 
         self.report(errors);
         next
+    }
+}
+
+/// Call [`Transport::unsubscribe`] for a key whose entry is already gone, and
+/// record a failure. A panic counts as a failure: it must not take down the
+/// timer thread, unwind out of a `Drop`, or stop the rest of a batch.
+fn tear_down<T: Transport>(
+    transport: &T,
+    key: T::Key,
+    errors: &mut Vec<TeardownError<T::Key, T::Error>>,
+) {
+    match panic::catch_unwind(AssertUnwindSafe(|| transport.unsubscribe(&key))) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => errors.push(TeardownError {
+            key,
+            error: Some(error),
+        }),
+        Err(_panic) => errors.push(TeardownError { key, error: None }),
     }
 }
 
@@ -257,9 +270,7 @@ impl<T: Transport, Tm: Timer> Drop for Inner<T, Tm> {
             let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
             state.deadlines.clear();
             for (key, _) in state.entries.drain() {
-                if let Err(error) = self.transport.unsubscribe(&key) {
-                    errors.push(TeardownError { key, error });
-                }
+                tear_down(&self.transport, key, &mut errors);
             }
         }
         self.report(errors);

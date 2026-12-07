@@ -25,10 +25,11 @@ use std::hash::Hash;
 /// 2. **Serialized per pool.** Both methods are invoked while the pool's
 ///    internal lock is held, so calls never overlap for *any* key, and the
 ///    ordering of `subscribe`/`unsubscribe` can never invert.
-/// 3. **Neither method may re-enter its own pool, and neither may panic.**
-///    Re-entry deadlocks (the lock is not reentrant). A panic in `unsubscribe`
-///    unwinds through `Drop` or through the timer thread; neither has anywhere
-///    useful to put it.
+/// 3. **Neither method may re-enter its own pool.** Re-entry deadlocks (the
+///    lock is not reentrant). A panic in `subscribe` unwinds out of
+///    [`Pool::lease`] and leaves no entry behind. A panic in `unsubscribe` is
+///    caught and reported to the error sink as a failed teardown, with no
+///    error value; the rest of the teardowns in that batch still run.
 ///
 /// # Keep them cheap
 ///

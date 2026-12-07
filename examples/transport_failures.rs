@@ -237,7 +237,7 @@ fn failing_unsubscribe(pool: &Feeds, clock: &ManualTimer, leaks: &Leaks) {
     let reported = leaks.try_recv().expect("the failure must be reported");
     println!("   error sink received: {reported}");
     assert_eq!(reported.key, ORDERS);
-    assert_eq!(reported.error, GatewayError::TimedOut);
+    assert_eq!(reported.error, Some(GatewayError::TimedOut));
 
     println!("\n== 4. what you are left holding ==");
     println!(

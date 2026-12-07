@@ -15,8 +15,9 @@ use std::sync::{Mutex, PoisonError};
 
 /// A teardown that failed, and the key it failed for.
 ///
-/// Produced when [`Transport::unsubscribe`] returns `Err` during a debounced
-/// teardown, an immediate (`grace == 0`) teardown, or the pool's own drop.
+/// Produced when [`Transport::unsubscribe`] returns `Err` or panics during a
+/// debounced teardown, an immediate (`grace == 0`) teardown, or the pool's own
+/// drop.
 ///
 /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -24,19 +25,25 @@ pub struct TeardownError<K, E> {
     /// The key whose subscription could not be torn down. Its upstream
     /// subscription should be assumed to still exist.
     pub key: K,
-    /// The error the transport reported.
-    pub error: E,
+    /// The error the transport reported, or `None` if `unsubscribe` panicked.
+    /// The panic itself has already gone to the panic hook.
+    pub error: Option<E>,
 }
 
 impl<K: fmt::Debug, E: fmt::Display> fmt::Display for TeardownError<K, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "failed to unsubscribe {:?}: {}", self.key, self.error)
+        match &self.error {
+            Some(error) => write!(f, "failed to unsubscribe {:?}: {error}", self.key),
+            None => write!(f, "unsubscribe panicked for {:?}", self.key),
+        }
     }
 }
 
 impl<K: fmt::Debug, E: Error + 'static> Error for TeardownError<K, E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.error)
+        self.error
+            .as_ref()
+            .map(|error| error as &(dyn Error + 'static))
     }
 }
 
@@ -87,7 +94,7 @@ pub type ErrorSink<K, E> = Box<dyn Fn(TeardownError<K, E>) + Send + Sync + 'stat
 ///
 /// let reported = errors.try_recv().expect("the failed teardown must be reported");
 /// assert_eq!(reported.key, "sensors/temp");
-/// assert_eq!(reported.error, "socket closed");
+/// assert_eq!(reported.error, Some("socket closed"));
 /// # Ok::<(), &'static str>(())
 /// ```
 pub fn error_channel<K, E>() -> (ErrorSink<K, E>, Receiver<TeardownError<K, E>>)
