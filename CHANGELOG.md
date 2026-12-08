@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 — 2026-12-08
+
+### Added
+
+- `ManualTimer::next_due()`: how far the clock must move before `fire_due`
+  has work to do. An app's own event loop can sleep until the next teardown
+  instead of ticking, so a pool driven that way needs no timer thread.
+
 ## 0.2.0 — 2026-12-07
 
 This release came out of using `sublease` for a real downstream user. It fixes
