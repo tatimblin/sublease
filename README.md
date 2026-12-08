@@ -71,7 +71,7 @@ Each pool runs its debounced teardowns on one dedicated thread, not the
 caller's runtime, so a blocking `unsubscribe` delays other teardowns and
 nothing else. `.timer(ManualTimer::new())` swaps in a virtual clock instead:
 tests advance it so nothing sleeps, and an app can advance it from its own
-frame loop. The pool exposes no accessors. To see what it did, give it a
+frame loop, or sleep until `next_due()` in an event loop it already runs. The pool exposes no accessors. To see what it did, give it a
 transport that records each call into an `Arc<Mutex<Vec<_>>>`, and keep a clone
 to read the record.
 

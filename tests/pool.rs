@@ -80,6 +80,49 @@ fn last_lease_arms_a_teardown_rather_than_committing_one() {
     assert_eq!(wire.log(), [Call::Sub(TOPIC), Call::Unsub(TOPIC)]);
 }
 
+/// `next_due` is what an external loop sleeps on, so it must track the one
+/// pending deadline exactly: shrink as the clock moves, floor at zero once due,
+/// clear when the teardown runs, and move to the next key's deadline after it.
+#[test]
+fn next_due_tracks_the_pending_teardown() {
+    let (pool, wire, timer) = pool();
+    assert_eq!(timer.next_due(), None, "nothing armed");
+
+    let held = pool.lease(OTHER).unwrap();
+    drop(pool.lease(TOPIC).unwrap());
+    assert_eq!(timer.next_due(), Some(GRACE));
+
+    timer.advance_silently(Duration::from_millis(20));
+    assert_eq!(timer.next_due(), Some(Duration::from_millis(30)));
+
+    timer.advance_silently(GRACE);
+    assert_eq!(timer.next_due(), Some(Duration::ZERO), "overdue, not fired");
+    assert!(wire.is_live(&TOPIC), "next_due must not fire anything");
+
+    timer.fire_due();
+    assert_eq!(timer.next_due(), None, "teardown ran");
+    assert!(!wire.is_live(&TOPIC));
+
+    drop(held);
+    assert_eq!(timer.next_due(), Some(GRACE), "the next key arms afresh");
+    timer.advance(GRACE);
+    assert_eq!(timer.next_due(), None);
+    assert!(!wire.is_live(&OTHER));
+}
+
+/// A lease taken during the grace period cancels the teardown; the pending
+/// wake-up then finds nothing to do and `next_due` clears once it fires.
+#[test]
+fn next_due_after_a_cancelled_teardown() {
+    let (pool, wire, timer) = pool();
+
+    drop(pool.lease(TOPIC).unwrap());
+    let _kept = pool.lease(TOPIC).unwrap();
+    timer.advance(GRACE);
+    assert_eq!(timer.next_due(), None);
+    assert_eq!(wire.log(), [Call::Sub(TOPIC)]);
+}
+
 #[test]
 fn zero_grace_tears_down_inline_without_a_timer() {
     let wire = Recorder::new();

@@ -135,6 +135,50 @@ impl ManualTimer {
             state.deadline = Some(next);
         }
     }
+
+    /// How far the clock must move before [`fire_due`](Self::fire_due) has
+    /// work to do: `None` if no teardown is scheduled, [`Duration::ZERO`] if
+    /// one is already due.
+    ///
+    /// This lets a loop you already have drive the pool without ticking:
+    /// sleep for `next_due()`, advance the clock by the time that really
+    /// passed, call `fire_due`, repeat. Dropping the last lease of a key
+    /// schedules a deadline from the timer's clock, so keep the clock in step
+    /// with real time before that happens, and wake the loop afterwards: it may
+    /// be sleeping towards a later deadline, or none.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use sublease::{ManualTimer, Pool, Transport};
+    ///
+    /// struct Noop;
+    /// impl Transport for Noop {
+    ///     type Key = u8;
+    ///     type Error = std::convert::Infallible;
+    ///     fn subscribe(&self, _: &u8) -> Result<(), Self::Error> { Ok(()) }
+    ///     fn unsubscribe(&self, _: &u8) -> Result<(), Self::Error> { Ok(()) }
+    /// }
+    ///
+    /// let timer = ManualTimer::new();
+    /// let pool = Pool::builder(Noop)
+    ///     .timer(timer.clone())
+    ///     .grace(Duration::from_millis(50))
+    ///     .build();
+    /// assert_eq!(timer.next_due(), None);
+    ///
+    /// drop(pool.lease(1)?);
+    /// assert_eq!(timer.next_due(), Some(Duration::from_millis(50)));
+    ///
+    /// timer.advance(Duration::from_millis(50));
+    /// assert_eq!(timer.next_due(), None);
+    /// # Ok::<(), std::convert::Infallible>(())
+    /// ```
+    pub fn next_due(&self) -> Option<Duration> {
+        let state = self.lock();
+        state
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(state.now))
+    }
 }
 
 impl fmt::Debug for ManualTimer {
