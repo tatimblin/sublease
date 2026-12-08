@@ -1,6 +1,6 @@
 [package]
 name = "sublease"
-version = "0.2.0-dev"
+version = "0.2.0"
 edition = "2021"
 # Built on 1.80 by CI's `msrv` job.
 rust-version = "1.80"
@@ -10,7 +10,7 @@ repository = "https://github.com/tatimblin/sublease"
 readme = "README.md"
 keywords = ["subscription", "refcount", "raii", "lease", "debounce"]
 categories = ["concurrency", "data-structures"]
-exclude = ["PLAN.md", "EXAMPLES_PLAN.md", "README_PLAN.md", "/.github"]
+exclude = ["/.github", "rust-toolchain.toml"]
 
 [lints.rust]
 unsafe_code = "forbid"
