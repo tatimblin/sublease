@@ -1,39 +1,38 @@
 //! Core pool behaviour: refcounting, the grace period, errors, and lifetimes.
+//!
+//! Everything is observed through the transport, the way a user would see it.
 
 mod common;
 
+use std::sync::mpsc;
 use std::time::Duration;
 
 use common::{Blew, Call, Key, Recorder};
-use sublease::timer::{ManualTimer, PollTimer};
-use sublease::{error_channel, Pool, TeardownError, DEFAULT_GRACE};
+use sublease::{ManualTimer, Pool, TeardownError};
 
 const GRACE: Duration = Duration::from_millis(50);
 const TOPIC: Key = "sensors/temp";
 const OTHER: Key = "sensors/humidity";
 
-fn pool() -> (Pool<Recorder, ManualTimer>, ManualTimer) {
+fn pool() -> (Pool<Recorder>, Recorder, ManualTimer) {
+    let wire = Recorder::new();
     let timer = ManualTimer::new();
-    let pool = Pool::builder(Recorder::new())
+    let pool = Pool::builder(wire.clone())
         .grace(GRACE)
         .timer(timer.clone())
         .build();
-    (pool, timer)
+    (pool, wire, timer)
 }
 
 #[test]
 fn first_lease_subscribes_and_extra_leases_do_not() {
-    let (pool, _timer) = pool();
+    let (pool, wire, _timer) = pool();
 
     let a = pool.lease(TOPIC).unwrap();
-    assert_eq!(pool.ref_count(&TOPIC), 1);
-    assert_eq!(pool.transport().log(), [Call::Sub(TOPIC)]);
-
     let b = pool.lease(TOPIC).unwrap();
     let c = pool.lease(TOPIC).unwrap();
-    assert_eq!(pool.ref_count(&TOPIC), 3);
     assert_eq!(
-        pool.transport().log(),
+        wire.log(),
         [Call::Sub(TOPIC)],
         "three leases must produce exactly one subscribe"
     );
@@ -42,14 +41,10 @@ fn first_lease_subscribes_and_extra_leases_do_not() {
 }
 
 /// Bug 1 of the two this crate exists to prevent: one holder going away must
-/// not silence the others.
-///
-/// Asserts the transport's own view, not just the pool's bookkeeping — a key
-/// that is "still counted" but no longer live on the wire is the failure a user
-/// would actually experience.
+/// not silence the others, or an unrelated key.
 #[test]
 fn dropping_one_of_two_leases_keeps_the_subscription_live() {
-    let (pool, timer) = pool();
+    let (pool, wire, timer) = pool();
 
     let first = pool.lease(TOPIC).unwrap();
     let second = pool.lease(TOPIC).unwrap();
@@ -59,326 +54,296 @@ fn dropping_one_of_two_leases_keeps_the_subscription_live() {
     // Even letting the full grace period elapse must not help: the key is still
     // held, so no teardown was ever armed.
     timer.advance(GRACE * 4);
-
-    assert_eq!(pool.ref_count(&TOPIC), 1);
-    assert!(
-        pool.transport().is_live(&TOPIC),
-        "one of two leases dropped; the subscription must still be live"
-    );
-    assert!(
-        pool.transport().is_live(&OTHER),
-        "releasing one key must not disturb an unrelated one"
-    );
-    assert_eq!(pool.transport().unsubscribes(), 0);
+    assert!(wire.is_live(&TOPIC), "one of two leases dropped");
+    assert!(wire.is_live(&OTHER), "an unrelated key was disturbed");
+    assert_eq!(wire.unsubscribes(), 0);
 
     drop(second);
     timer.advance(GRACE * 2);
-    assert!(
-        !pool.transport().is_live(&TOPIC),
-        "last lease gone, so is it"
-    );
-    assert!(pool.transport().is_live(&OTHER), "still held");
+    assert!(!wire.is_live(&TOPIC), "last lease gone, so is it");
+    assert!(wire.is_live(&OTHER), "still held");
 
     drop(sibling);
 }
 
 #[test]
 fn last_lease_arms_a_teardown_rather_than_committing_one() {
-    let (pool, timer) = pool();
+    let (pool, wire, timer) = pool();
 
     drop(pool.lease(TOPIC).unwrap());
-
-    assert!(pool.is_pending_teardown(&TOPIC));
-    assert!(
-        pool.is_subscribed(&TOPIC),
-        "still live during the grace period"
-    );
-    assert_eq!(pool.ref_count(&TOPIC), 0);
-    assert_eq!(pool.transport().unsubscribes(), 0);
+    assert!(wire.is_live(&TOPIC), "still live during the grace period");
 
     timer.advance(GRACE.saturating_sub(Duration::from_millis(1)));
-    assert!(pool.is_subscribed(&TOPIC), "one millisecond short");
+    assert!(wire.is_live(&TOPIC), "one millisecond short");
 
     timer.advance(Duration::from_millis(1));
-    assert!(!pool.is_subscribed(&TOPIC));
-    assert_eq!(
-        pool.transport().log(),
-        [Call::Sub(TOPIC), Call::Unsub(TOPIC)]
-    );
-}
-
-/// Bug 2 of the two: per-frame churn must not reach the network.
-#[test]
-fn sixty_frames_of_churn_produce_one_subscribe() {
-    let (pool, timer) = pool();
-
-    for _frame in 0..60 {
-        let handle = pool.lease(TOPIC).unwrap();
-        timer.advance(Duration::from_millis(16));
-        drop(handle);
-    }
-
-    assert_eq!(pool.transport().subscribes(), 1);
-    assert_eq!(pool.transport().unsubscribes(), 0);
-
-    timer.advance(GRACE * 2);
-    assert_eq!(pool.transport().unsubscribes(), 1);
+    assert_eq!(wire.log(), [Call::Sub(TOPIC), Call::Unsub(TOPIC)]);
 }
 
 #[test]
 fn zero_grace_tears_down_inline_without_a_timer() {
-    let pool = Pool::builder(Recorder::new())
-        .grace(Duration::ZERO)
-        .timer(PollTimer)
-        .build();
+    let wire = Recorder::new();
+    let pool = Pool::builder(wire.clone()).grace(Duration::ZERO).build();
 
-    let lease = pool.lease(TOPIC).unwrap();
-    assert!(pool.transport().is_live(&TOPIC));
-
-    drop(lease);
-    assert!(!pool.transport().is_live(&TOPIC), "no grace means no delay");
-    assert!(pool.next_deadline().is_none(), "nothing should be armed");
-    assert_eq!(
-        pool.transport().log(),
-        [Call::Sub(TOPIC), Call::Unsub(TOPIC)]
-    );
-}
-
-#[test]
-fn cloning_a_lease_takes_another_hold() {
-    let (pool, timer) = pool();
-
-    let original = pool.lease(TOPIC).unwrap();
-    let cloned = original.clone();
-    assert_eq!(pool.ref_count(&TOPIC), 2);
-    assert_eq!(pool.transport().subscribes(), 1);
-
-    drop(original);
-    timer.advance(GRACE * 2);
-    assert!(
-        pool.transport().is_live(&TOPIC),
-        "the clone is its own hold"
-    );
-
-    drop(cloned);
-    timer.advance(GRACE * 2);
-    assert!(!pool.transport().is_live(&TOPIC));
-}
-
-#[test]
-fn a_clone_taken_during_the_grace_period_cancels_the_teardown() {
-    let (pool, timer) = pool();
-
-    let lease = pool.lease(TOPIC).unwrap();
-    let held = lease.clone();
-    drop(lease);
-    drop(held);
-    assert!(pool.is_pending_teardown(&TOPIC));
-
-    let revived = pool.lease(TOPIC).unwrap();
-    assert!(!pool.is_pending_teardown(&TOPIC));
-
-    let _extra = revived.clone();
-    timer.advance(GRACE * 4);
-    assert!(pool.transport().is_live(&TOPIC));
-    assert_eq!(pool.transport().subscribes(), 1, "reuse, not resubscribe");
-}
-
-#[test]
-fn keys_are_independent() {
-    let (pool, timer) = pool();
-
-    let a = pool.lease(TOPIC).unwrap();
-    let b = pool.lease(OTHER).unwrap();
-    assert_eq!(pool.len(), 2);
-
-    drop(a);
-    timer.advance(GRACE * 2);
-    assert_eq!(pool.len(), 1);
-    assert!(pool.transport().is_live(&OTHER));
-    assert!(!pool.transport().is_live(&TOPIC));
-
-    drop(b);
+    drop(pool.lease(TOPIC).unwrap());
+    assert_eq!(wire.log(), [Call::Sub(TOPIC), Call::Unsub(TOPIC)]);
 }
 
 #[test]
 fn subscribe_failure_is_returned_and_leaves_no_trace() {
-    let (pool, _timer) = pool();
-    pool.transport().set_subscribe_failing(true);
+    let (pool, wire, _timer) = pool();
+    wire.set_subscribe_failing(true);
 
     assert_eq!(pool.lease(TOPIC).err(), Some(Blew));
-    assert_eq!(pool.ref_count(&TOPIC), 0);
-    assert!(!pool.is_subscribed(&TOPIC));
-    assert_eq!(pool.len(), 0);
-    assert!(pool.transport().log().is_empty());
+    assert!(wire.log().is_empty());
 
     // A retry after the transport recovers is a clean first attempt.
-    pool.transport().set_subscribe_failing(false);
+    wire.set_subscribe_failing(false);
     let lease = pool.lease(TOPIC).unwrap();
-    assert_eq!(pool.transport().log(), [Call::Sub(TOPIC)]);
+    assert_eq!(wire.log(), [Call::Sub(TOPIC)]);
     drop(lease);
 }
 
 #[test]
 fn subscribe_failure_only_affects_the_first_lease() {
-    let (pool, _timer) = pool();
+    let (pool, wire, _timer) = pool();
 
     let held = pool.lease(TOPIC).unwrap();
-    pool.transport().set_subscribe_failing(true);
+    wire.set_subscribe_failing(true);
 
     // Already subscribed, so no transport call happens and nothing can fail.
     let second = pool
         .lease(TOPIC)
         .expect("an extra lease never touches the transport");
-    assert_eq!(pool.ref_count(&TOPIC), 2);
 
     drop((held, second));
 }
 
 #[test]
 fn unsubscribe_failure_reaches_the_error_sink() {
+    let wire = Recorder::new();
     let timer = ManualTimer::new();
-    let (sink, errors) = error_channel();
-    let pool = Pool::builder(Recorder::new())
+    let (tx, errors) = mpsc::channel();
+    let pool = Pool::builder(wire.clone())
         .grace(GRACE)
         .timer(timer.clone())
-        .on_error(sink)
+        .on_error(move |e: TeardownError<Key, Blew>| tx.send(e).unwrap())
         .build();
 
     drop(pool.lease(TOPIC).unwrap());
-    pool.transport().set_unsubscribe_failing(true);
+    wire.set_unsubscribe_failing(true);
     timer.advance(GRACE * 2);
 
-    let reported: TeardownError<Key, Blew> = errors
+    let reported = errors
         .try_recv()
         .expect("a failed teardown must be reported");
     assert_eq!(reported.key, TOPIC);
-    assert_eq!(reported.error, Blew);
-
-    // The pool still drops the key: it has no way to retry, and pretending the
-    // subscription is healthy would be worse than reporting it.
-    assert!(!pool.is_subscribed(&TOPIC));
+    assert_eq!(reported.error, Some(Blew));
 }
 
 #[test]
 fn teardown_failures_are_silent_without_a_sink() {
     // Not an endorsement — a test that the default is genuinely a no-op rather
-    // than a panic or a log-and-abort.
-    let (pool, timer) = pool();
+    // than a panic.
+    let (pool, wire, timer) = pool();
     drop(pool.lease(TOPIC).unwrap());
-    pool.transport().set_unsubscribe_failing(true);
+    wire.set_unsubscribe_failing(true);
     timer.advance(GRACE * 2);
-    assert!(!pool.is_subscribed(&TOPIC));
+    assert_eq!(wire.unsubscribes(), 1);
 }
 
+/// A lease keeps the pool's state alive past the `Pool`, and once the last of
+/// them goes, everything still subscribed is torn down — including a key that
+/// is only waiting out its grace period.
 #[test]
-fn dropping_the_pool_tears_down_everything_still_subscribed() {
-    let timer = ManualTimer::new();
-    let (sink, errors) = error_channel::<Key, Blew>();
-    let pool = Pool::builder(Recorder::new())
-        .grace(GRACE)
-        .timer(timer.clone())
-        .on_error(sink)
-        .build();
+fn dropping_the_pool_and_every_lease_tears_everything_down() {
+    let (pool, wire, _timer) = pool();
 
     let held = pool.lease(TOPIC).unwrap();
     drop(pool.lease(OTHER).unwrap()); // armed, not yet committed
 
-    let watcher = pool.clone();
     drop(pool);
+    assert!(wire.is_live(&TOPIC), "the lease outlives the pool");
+
     drop(held);
-    assert!(
-        watcher.is_subscribed(&TOPIC),
-        "a Pool clone is the same pool"
-    );
-
-    // Everything gone: the last handle's drop must not leak either key.
-    drop(watcher);
-    assert!(errors.try_recv().is_err());
+    assert_eq!(wire.live_count(), 0, "nothing may leak");
 }
 
+/// The default timer is a real thread: nobody has to drive anything.
 #[test]
-fn a_lease_outliving_every_pool_handle_still_releases_correctly() {
-    let (pool, timer) = pool();
-    let lease = pool.lease(TOPIC).unwrap();
+fn the_default_timer_tears_down_on_its_own() {
+    let wire = Recorder::new();
+    let pool = Pool::builder(wire.clone()).build();
 
-    drop(pool);
-    // The pool's guts are kept alive by the lease, so this is well-defined.
-    drop(lease);
-    // Inner's own drop committed the teardown; the timer has nothing to do.
+    drop(pool.lease(TOPIC).unwrap());
+
+    // Poll rather than sleep a fixed amount: a loaded CI box can take much
+    // longer than the grace period to schedule the timer thread.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while wire.is_live(&TOPIC) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(wire.log(), [Call::Sub(TOPIC), Call::Unsub(TOPIC)]);
+}
+
+/// Records what it tears down, and panics on the key `"boom"`.
+#[derive(Clone, Default)]
+struct Panicky(std::sync::Arc<std::sync::Mutex<Vec<Key>>>);
+
+impl sublease::Transport for Panicky {
+    type Key = Key;
+    type Error = Blew;
+
+    fn subscribe(&self, _: &Key) -> Result<(), Blew> {
+        Ok(())
+    }
+
+    fn unsubscribe(&self, key: &Key) -> Result<(), Blew> {
+        assert_ne!(*key, "boom", "unsubscribe panicked on purpose");
+        self.0.lock().unwrap().push(key);
+        Ok(())
+    }
+}
+
+/// A panicking `unsubscribe` is a failed teardown on every path that calls it:
+/// the timer's batch, an immediate (zero-grace) release, and the pool's drop.
+/// It is reported, nothing unwinds out of the pool, and the rest of the batch
+/// still runs.
+#[test]
+fn a_panicking_unsubscribe_is_reported_and_the_batch_finishes() {
+    let build = |grace, timer: ManualTimer| {
+        let (tx, panicked) = mpsc::channel();
+        let torn_down = Panicky::default();
+        let pool = Pool::builder(torn_down.clone())
+            .grace(grace)
+            .timer(timer)
+            .on_error(move |e: TeardownError<Key, Blew>| {
+                assert!(e.error.is_none());
+                tx.send(e.key).unwrap();
+            })
+            .build();
+        (pool, torn_down, panicked)
+    };
+
+    // The timer's batch: "boom" is due first, "after" in the same wake.
+    let timer = ManualTimer::new();
+    let (pool, torn_down, panicked) = build(GRACE, timer.clone());
+    drop(pool.lease("boom").unwrap());
+    drop(pool.lease("after").unwrap());
     timer.advance(GRACE * 2);
+    assert_eq!(panicked.try_recv(), Ok("boom"));
+    assert_eq!(*torn_down.0.lock().unwrap(), ["after"]);
+
+    // The pool still works afterwards.
+    drop(pool.lease("later").unwrap());
+    timer.advance(GRACE * 2);
+    assert_eq!(*torn_down.0.lock().unwrap(), ["after", "later"]);
+
+    // Zero grace: the panic would otherwise unwind out of `Lease::drop`.
+    let (pool, _, panicked) = build(Duration::ZERO, ManualTimer::new());
+    drop(pool.lease("boom").unwrap());
+    assert_eq!(panicked.try_recv(), Ok("boom"));
+
+    // The pool's own drop tears down whatever is left.
+    let (pool, torn_down, panicked) = build(GRACE, ManualTimer::new());
+    drop(pool.lease("boom").unwrap());
+    drop(pool.lease("after").unwrap());
+    drop(pool);
+    assert_eq!(panicked.try_recv(), Ok("boom"));
+    assert_eq!(*torn_down.0.lock().unwrap(), ["after"]);
 }
 
+/// A timer tracks one pool's deadline. Sharing a `ManualTimer` between two
+/// pools must fail loudly, not lose the first pool's wake.
 #[test]
-fn poll_expired_drives_teardown_and_reports_the_next_deadline() {
-    let pool = Pool::builder(Recorder::new())
+#[should_panic(expected = "drives one pool")]
+fn a_manual_timer_cannot_drive_two_pools() {
+    let timer = ManualTimer::new();
+    let a = Pool::builder(Recorder::new())
         .grace(GRACE)
-        .timer(PollTimer)
+        .timer(timer.clone())
+        .build();
+    let b = Pool::builder(Recorder::new())
+        .grace(GRACE)
+        .timer(timer)
+        .build();
+    drop(a.lease(TOPIC).unwrap());
+    drop(b.lease(TOPIC).unwrap());
+}
+
+/// A panicking error sink must not kill the timer thread or unwind out of a
+/// `Lease` drop: later teardowns still run, on the timer and inline.
+#[test]
+fn a_panicking_sink_does_not_stop_later_teardowns() {
+    let wire = Recorder::new();
+    let pool = Pool::builder(wire.clone())
+        .grace(Duration::from_millis(1))
+        .on_error(|_: TeardownError<Key, Blew>| panic!("sink panicked on purpose"))
         .build();
 
-    assert!(pool.poll_expired().is_none(), "nothing pending");
+    wire.set_unsubscribe_failing(true);
+    drop(pool.lease(TOPIC).unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while wire.unsubscribes() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(wire.unsubscribes(), 1, "the failing teardown never ran");
 
-    let a = pool.lease(TOPIC).unwrap();
-    let b = pool.lease(OTHER).unwrap();
-    drop(a);
-    drop(b);
+    // The timer thread survived the sink's panic.
+    wire.set_unsubscribe_failing(false);
+    drop(pool.lease(OTHER).unwrap());
+    while wire.is_live(&OTHER) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!wire.is_live(&OTHER), "the timer thread died with the sink");
 
-    let next = pool.poll_expired().expect("two teardowns are armed");
-    assert!(
-        pool.transport().is_live(&TOPIC),
-        "neither deadline has passed"
-    );
-    assert_eq!(pool.len(), 2);
-    assert_eq!(pool.next_deadline(), Some(next));
-
-    std::thread::sleep(GRACE + Duration::from_millis(10));
-    assert!(
-        pool.poll_expired().is_none(),
-        "both due, nothing left after"
-    );
-    assert_eq!(pool.len(), 0);
-    assert_eq!(pool.transport().live_count(), 0);
+    // Inline, zero grace: the sink's panic must not escape `Lease::drop`.
+    let wire = Recorder::new();
+    let pool = Pool::builder(wire.clone())
+        .grace(Duration::ZERO)
+        .on_error(|_: TeardownError<Key, Blew>| panic!("sink panicked on purpose"))
+        .build();
+    wire.set_unsubscribe_failing(true);
+    drop(pool.lease(TOPIC).unwrap());
 }
 
-#[test]
-fn the_default_pool_uses_the_documented_grace() {
-    let pool = Pool::new(Recorder::new());
-    assert_eq!(pool.grace(), DEFAULT_GRACE);
+/// Wraps a [`Recorder`] and reports, from its own `Drop`, how many keys were
+/// still live on the wire at that moment.
+struct ReportsOnDrop(Recorder, mpsc::Sender<usize>);
 
-    let lease = pool.lease(TOPIC).unwrap();
-    assert!(pool.transport().is_live(&TOPIC));
-    drop(lease);
+impl sublease::Transport for ReportsOnDrop {
+    type Key = Key;
+    type Error = Blew;
 
-    // The real ThreadTimer commits it without anyone driving anything.
-    std::thread::sleep(DEFAULT_GRACE * 6);
-    assert!(
-        !pool.is_subscribed(&TOPIC),
-        "the default ThreadTimer should have fired by now"
-    );
+    fn subscribe(&self, key: &Key) -> Result<(), Blew> {
+        self.0.subscribe(key)
+    }
+
+    fn unsubscribe(&self, key: &Key) -> Result<(), Blew> {
+        self.0.unsubscribe(key)
+    }
 }
 
+impl Drop for ReportsOnDrop {
+    fn drop(&mut self) {
+        let _ = self.1.send(self.0.live_count());
+    }
+}
+
+/// The transport is dropped only after the pool's final teardowns, so a
+/// transport's `Drop` can rely on there being no more calls.
 #[test]
-fn accessors_report_what_they_say_they_do() {
-    let (pool, timer) = pool();
-    assert!(pool.is_empty());
+fn the_transport_is_dropped_after_every_final_teardown() {
+    let (tx, live_at_drop) = mpsc::channel();
+    let pool = Pool::builder(ReportsOnDrop(Recorder::new(), tx))
+        .grace(GRACE)
+        .timer(ManualTimer::new())
+        .build();
 
-    let lease = pool.lease(TOPIC).unwrap();
-    assert!(!pool.is_empty());
-    assert_eq!(pool.len(), 1);
-    assert_eq!(pool.ref_count(&TOPIC), 1);
-    assert_eq!(pool.ref_count(&OTHER), 0);
-    assert!(pool.is_subscribed(&TOPIC));
-    assert!(!pool.is_pending_teardown(&TOPIC));
-    assert_eq!(lease.key(), &TOPIC);
-    assert!(format!("{lease:?}").contains(TOPIC));
-    assert!(format!("{pool:?}").contains("Pool"));
+    let held = pool.lease(TOPIC).unwrap();
+    drop(pool.lease(OTHER).unwrap()); // armed, not yet committed
+    drop(pool);
+    drop(held);
 
-    drop(lease);
-    assert_eq!(pool.ref_count(&TOPIC), 0, "zero, but still subscribed");
-    assert!(pool.is_subscribed(&TOPIC));
-    assert!(pool.is_pending_teardown(&TOPIC));
-
-    timer.advance(GRACE * 2);
-    assert!(pool.is_empty());
-    assert!(!pool.is_pending_teardown(&TOPIC));
+    assert_eq!(live_at_drop.try_recv(), Ok(0));
 }

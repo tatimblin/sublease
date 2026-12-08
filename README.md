@@ -19,14 +19,14 @@ first, a grace period fixes the second, and making them agree is the crate.
 
 ```toml
 [dependencies]
-sublease = "0.1"
+sublease = "0.2"
 ```
 
 ## Example
 
 ```rust
 use std::time::Duration;
-use sublease::{error_channel, Pool, Transport};
+use sublease::{Pool, Transport};
 
 struct Mqtt { /* your client */ }
 
@@ -37,59 +37,43 @@ impl Transport for Mqtt {
     fn unsubscribe(&self, topic: &String) -> Result<(), Self::Error> { /* UNSUBSCRIBE */ Ok(()) }
 }
 
-// `unsubscribe` runs from `Drop`, where there is no `Result` to return, so a
-// failed teardown goes to a sink instead.
-let (sink, leaks) = error_channel();
+// `unsubscribe` runs from `Drop` or a timer, where there is no `Result` to
+// return, so a failed teardown goes to a sink instead.
 let pool = Pool::builder(Mqtt {})
     .grace(Duration::from_millis(250))
-    .on_error(sink)
+    .on_error(|e| eprintln!("leaked subscription: {e}"))
     .build();
 
 let topic = "home/+/temperature".to_owned();
 let dial  = pool.lease(topic.clone())?;      // SUBSCRIBE goes out
 let graph = pool.lease(topic.clone())?;      // no second SUBSCRIBE
 
-drop(dial);
-assert!(pool.is_subscribed(&topic));         // the graph still wants it
-drop(graph);
-assert!(pool.is_pending_teardown(&topic));   // nobody does — but not yet
+drop(dial);                                  // the graph still has it
+drop(graph);                                 // nobody does — but not yet
 ```
 
-UNSUBSCRIBE goes out 250ms later unless something leases the topic first, and
-whatever failed to tear down arrives on `leaks`. A `Lease` *is* the
-subscription — no `release()` to forget, and each clone is its own hold. No
-required dependencies, no executor, `#![forbid(unsafe_code)]`.
+UNSUBSCRIBE goes out 250ms later unless something leases the topic first. A
+`Lease` *is* the subscription: there is no `release()` to forget. No required
+dependencies, no executor, `#![forbid(unsafe_code)]`.
 
 ## Examples
 
-Six runnable examples ship with the crate; each asserts what it claims, and CI
-runs all of them on Linux, macOS and Windows.
-
 ```sh
-cargo run --example mqtt_fanout          # sibling interference and 60fps churn
-cargo run --example two_level            # a pool whose transport leases from another pool
-cargo run --example listen_notify        # a real TCP socket, Postgres-shaped LISTEN/NOTIFY
-cargo run --example transport_failures   # both error paths, and what you are left holding
-cargo run --example tile_viewer          # PollTimer: no thread, no runtime, your frame loop
-cargo run --release --example churn_cost # what the debounce costs, and what it saves
+cargo run --example two_level   # a pool whose transport leases from another pool
 ```
 
-Start with `listen_notify` for real I/O and `churn_cost` for numbers.
+For a transport that does network I/O, the `Transport` docs show the intended
+shape: enqueue onto your own worker and return.
 
-## Choosing a timer
+## Timers and testing
 
-The pool owns the deadline queue; a `Timer` only wakes it up.
-
-| Timer | Needs | Use it when |
-|---|---|---|
-| `ThreadTimer` *(default)* | one OS thread, total | almost always — async or not |
-| `PollTimer` | nothing | you already tick a loop; call `pool.poll_expired()` |
-| `TokioTimer` | a Tokio runtime (`tokio` feature) | your `unsubscribe` is genuinely non-blocking |
-| `ManualTimer` | nothing | tests — a virtual clock, so nothing sleeps |
-
-The default is a dedicated thread, not the caller's runtime: teardown runs
-`Transport::unsubscribe` on whatever thread drives the timer, and a blocking
-transport should not take an executor down with it.
+Each pool runs its debounced teardowns on one dedicated thread, not the
+caller's runtime, so a blocking `unsubscribe` delays other teardowns and
+nothing else. `.timer(ManualTimer::new())` swaps in a virtual clock instead:
+tests advance it so nothing sleeps, and an app can advance it from its own
+frame loop. The pool exposes no accessors. To see what it did, give it a
+transport that records each call into an `Arc<Mutex<Vec<_>>>`, and keep a clone
+to read the record.
 
 ## How it works
 
@@ -99,10 +83,8 @@ single mutex — including the `Transport` call itself. That makes the
 cancel-versus-expiry race a non-event: cancelling removes a deadline row,
 committing pops the same row, exactly one can win. The tradeoff is that
 `subscribe` and `unsubscribe` hold the lock, so keep them cheap. `ManualTimer`
-makes the race testable without sleeping (`tests/race.rs`); a lease key finer
-than the subscription key wants a pool whose transport leases from another pool
-(`examples/two_level.rs`). API docs on [docs.rs](https://docs.rs/sublease), the
-design argument in [`PLAN.md`](PLAN.md).
+makes the race testable without sleeping. API docs on
+[docs.rs](https://docs.rs/sublease).
 
 ## Alternatives
 
@@ -132,7 +114,7 @@ design argument in [`PLAN.md`](PLAN.md).
 
 ## MSRV and license
 
-Rust **1.80**, verified in CI; raising it is a minor-version change. Licensed
+Rust **1.80**, built in CI; raising it is a minor-version change. Licensed
 under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))

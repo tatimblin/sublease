@@ -4,46 +4,41 @@ use std::time::{Duration, Instant};
 
 use super::{Timer, Wake};
 
-/// A [`Timer`] with a virtual clock, for tests that must not sleep.
+/// A timer with a virtual clock, for tests that must not sleep, or for driving
+/// teardowns from a loop you already have (call `advance(dt)` each frame).
 ///
 /// Sleep-based tests of a debounced teardown are flaky by construction: the
 /// thing under test is a deadline, and the test's only lever is a race against
-/// it. `ManualTimer` replaces the lever. It advances time by fiat and, crucially,
-/// separates *the clock moving* from *the teardown running* — which is what
-/// makes the cancel-versus-expiry race testable rather than merely observable.
+/// it. `ManualTimer` moves time by fiat, and separates *the clock moving* from
+/// *the teardown running*, which is what makes the cancel-versus-expiry race
+/// testable.
 ///
 /// | Method | Moves the clock | Runs due teardowns |
 /// |---|---|---|
 /// | [`advance`](ManualTimer::advance) | yes | yes |
 /// | [`advance_silently`](ManualTimer::advance_silently) | yes | no |
-/// | [`fire_due`](ManualTimer::fire_due) | no | yes, if due |
-/// | [`fire`](ManualTimer::fire) | no | forces a wake even if nothing is due |
+/// | [`fire_due`](ManualTimer::fire_due) | no | yes |
 ///
-/// Everything runs on the calling thread, so the interleaving is whatever the
-/// test writes down.
+/// Teardowns run on the thread that calls `advance` or `fire_due`, so a test
+/// can run them on a thread of its choosing.
 ///
-/// # One timer, one pool
-///
-/// `ManualTimer` tracks a single deadline and a single [`Wake`], which is all
-/// the [`Timer`] contract requires — but it means that sharing one between two
-/// pools that both arm teardowns lets the later `schedule` displace the
-/// earlier pool's wake. Give each pool its own, or give the pool that never
-/// schedules (a [`PollTimer`](super::PollTimer), or any pool with a zero grace)
-/// something else.
+/// Clones share one clock and drive one pool. A second pool that schedules on
+/// the same timer panics rather than silently displacing the first pool's
+/// wake-up.
 ///
 /// # Examples
 ///
-/// The hard case: the deadline has already passed in wall-clock terms, but the
-/// timer has not fired yet, and a new lease arrives in that window. The
-/// subscription must survive, and no second `subscribe` may be issued.
+/// The hard case: the deadline has passed, but the timer has not fired yet,
+/// and a new lease arrives in that window. The subscription must survive, and
+/// no second `subscribe` may be issued.
 ///
 /// ```
-/// use std::sync::Mutex;
+/// use std::sync::{Arc, Mutex};
 /// use std::time::Duration;
-/// use sublease::{timer::ManualTimer, Pool, Transport};
+/// use sublease::{ManualTimer, Pool, Transport};
 ///
-/// #[derive(Default)]
-/// struct Recorder(Mutex<Vec<String>>);
+/// #[derive(Clone, Default)]
+/// struct Recorder(Arc<Mutex<Vec<String>>>);
 /// impl Transport for Recorder {
 ///     type Key = &'static str;
 ///     type Error = std::convert::Infallible;
@@ -57,24 +52,19 @@ use super::{Timer, Wake};
 ///     }
 /// }
 ///
+/// let calls = Recorder::default();
 /// let timer = ManualTimer::new();
-/// let pool = Pool::builder(Recorder::default())
+/// let pool = Pool::builder(calls.clone())
 ///     .timer(timer.clone())
 ///     .grace(Duration::from_millis(50))
 ///     .build();
 ///
-/// let lease = pool.lease("topic")?;
-/// drop(lease);                                        // arms a teardown at +50ms
-///
-/// timer.advance_silently(Duration::from_millis(60));  // deadline is now past...
+/// drop(pool.lease("topic")?);                         // arms a teardown at +50ms
+/// timer.advance_silently(Duration::from_millis(60));  // the deadline passes...
 /// let _kept = pool.lease("topic")?;                   // ...but the lease gets there first
+/// timer.fire_due();                                   // nothing left to do
 ///
-/// // The timer still wakes — the pool cancelled the teardown, it cannot
-/// // un-arm the timer. Waking with nothing due must be a no-op.
-/// timer.fire_due();
-///
-/// assert!(pool.is_subscribed(&"topic"));
-/// assert_eq!(*pool.transport().0.lock().unwrap(), ["sub topic"]);
+/// assert_eq!(*calls.0.lock().unwrap(), ["sub topic"]);
 /// # Ok::<(), std::convert::Infallible>(())
 /// ```
 #[derive(Clone)]
@@ -106,21 +96,7 @@ impl ManualTimer {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The current virtual time.
-    #[must_use]
-    pub fn now(&self) -> Instant {
-        self.lock().now
-    }
-
-    /// The deadline the pool is currently waiting on, in virtual time.
-    #[must_use]
-    pub fn next_deadline(&self) -> Option<Instant> {
-        self.lock().deadline
-    }
-
     /// Move the clock forward and run anything that became due.
-    ///
-    /// The usual "and then the grace period elapsed" step.
     pub fn advance(&self, by: Duration) {
         self.advance_silently(by);
         self.fire_due();
@@ -128,26 +104,18 @@ impl ManualTimer {
 
     /// Move the clock forward *without* running anything.
     ///
-    /// Puts the pool into the state where a deadline has passed but the timer
-    /// has not yet acted — the window in which the cancellation race lives.
+    /// Leaves the pool where a deadline has passed but the timer has not yet
+    /// acted — the window in which the cancellation race lives.
     pub fn advance_silently(&self, by: Duration) {
-        let mut state = self.lock();
-        state.now += by;
+        self.lock().now += by;
     }
 
-    /// Run due teardowns, if any are due.
+    /// Run the teardowns that are due, if any, on the calling thread.
     ///
-    /// Returns `true` if a **wake** happened — not whether anything was
-    /// actually torn down. A cancelled teardown leaves the timer armed (the
-    /// [`Timer`] contract has no cancel; waking with nothing due is defined to
-    /// be harmless), so `true` here with no teardown is the expected shape of
-    /// that case.
-    ///
-    /// Teardown — and therefore [`Transport::unsubscribe`] — runs on the
-    /// calling thread.
-    ///
-    /// [`Transport::unsubscribe`]: crate::Transport::unsubscribe
-    pub fn fire_due(&self) -> bool {
+    /// To test the lock ordering of [`Transport`](crate::Transport): call this
+    /// from a spawned thread, hold `unsubscribe` open on a barrier, and race a
+    /// `lease()` of the same key from the test thread.
+    pub fn fire_due(&self) {
         let wake = {
             let mut state = self.lock();
             match state.deadline {
@@ -159,34 +127,13 @@ impl ManualTimer {
             }
         };
 
-        let Some(wake) = wake else { return false };
-        let next = wake.wake();
+        let Some(next) = wake.and_then(|wake| wake.wake()) else {
+            return;
+        };
         let mut state = self.lock();
         if state.deadline.is_none() {
-            state.deadline = next;
+            state.deadline = Some(next);
         }
-        true
-    }
-
-    /// Wake the pool unconditionally, whether or not anything is due.
-    ///
-    /// Exercises the "spurious wake is harmless" clause of the [`Timer`]
-    /// contract. A well-behaved pool does nothing here.
-    pub fn fire(&self) {
-        let wake = self.lock().wake.clone();
-        if let Some(wake) = wake {
-            let next = wake.wake();
-            let mut state = self.lock();
-            if state.deadline.is_none() {
-                state.deadline = next;
-            }
-        }
-    }
-}
-
-impl Default for ManualTimer {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -195,7 +142,7 @@ impl fmt::Debug for ManualTimer {
         let state = self.lock();
         f.debug_struct("ManualTimer")
             .field("deadline_pending", &state.deadline.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -206,6 +153,12 @@ impl Timer for ManualTimer {
 
     fn schedule(&self, deadline: Instant, wake: Wake) {
         let mut state = self.lock();
+        if let Some(current) = &state.wake {
+            assert!(
+                current.same_pool(&wake),
+                "a ManualTimer drives one pool; give each pool its own"
+            );
+        }
         state.deadline = Some(deadline);
         state.wake = Some(wake);
     }

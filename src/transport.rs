@@ -7,9 +7,9 @@ use std::hash::Hash;
 /// The thing whose subscriptions are being reference-counted.
 ///
 /// One implementation covers one upstream: an MQTT client, a UPnP/GENA event
-/// subscriber, a Postgres `LISTEN` connection, a `notify` watcher, a Phoenix
-/// socket. The pool never looks at the data a subscription produces — only at
-/// whether the subscription should exist.
+/// subscriber, a Postgres `LISTEN` connection, a `notify` watcher. The pool
+/// never looks at the data a subscription produces — only at whether the
+/// subscription should exist.
 ///
 /// # Contract
 ///
@@ -25,10 +25,13 @@ use std::hash::Hash;
 /// 2. **Serialized per pool.** Both methods are invoked while the pool's
 ///    internal lock is held, so calls never overlap for *any* key, and the
 ///    ordering of `subscribe`/`unsubscribe` can never invert.
-/// 3. **Neither method may re-enter its own pool, and neither may panic.**
-///    Re-entry deadlocks (the lock is not reentrant). A panic in `unsubscribe`
-///    unwinds through `Drop` or through the timer thread; neither has anywhere
-///    useful to put it.
+/// 3. **Neither method may re-enter its own pool.** Re-entry deadlocks (the
+///    lock is not reentrant), and dropping a [`Lease`] of the same pool inside
+///    either method counts as re-entry. A panic in `subscribe` unwinds out of
+///    [`Pool::lease`] and leaves no entry behind. A panic in `unsubscribe` is
+///    caught and reported to the error sink as a failed teardown, with no
+///    error value; the rest of the teardowns in that batch still run.
+///    Catching needs unwinding: under `panic = "abort"` the panic aborts.
 ///
 /// # Keep them cheap
 ///
@@ -57,6 +60,21 @@ use std::hash::Hash;
 /// }
 /// ```
 ///
+/// With an enqueueing transport, [`Pool::lease`] only reports enqueue
+/// failures. A `subscribe` that fails later, on your worker, is not retried
+/// while the key stays leased, and its key still gets an `unsubscribe`, which
+/// the upstream must tolerate.
+///
+/// # Per-key side state
+///
+/// To keep state alongside a subscription (registered watchers, say), write
+/// it after [`Pool::lease`] returns and clear it inside `unsubscribe`.
+/// Because `unsubscribe` runs under the lock `lease` takes, a lease that races
+/// a teardown always writes after that teardown has cleared, never before.
+/// Never hold a lock that `unsubscribe` takes across `lease()` or a `Lease`
+/// drop: `lease()` waits for any `unsubscribe` in progress, and a `Lease` drop
+/// can call one, so either deadlocks on it.
+///
 /// # Errors
 ///
 /// A failing `subscribe` is returned straight to whoever called
@@ -64,9 +82,10 @@ use std::hash::Hash;
 /// first attempt.
 ///
 /// A failing `unsubscribe` has no caller to return to (it happens from `Drop`
-/// or from a timer), so it is delivered to the pool's error sink instead. See
-/// [`crate::error`].
+/// or from a timer), so it is delivered to the pool's
+/// [`on_error`](crate::Builder::on_error) sink instead.
 ///
+/// [`Lease`]: crate::Lease
 /// [`Pool::lease`]: crate::Pool::lease
 pub trait Transport: Send + Sync + 'static {
     /// What identifies one upstream subscription.
@@ -103,9 +122,13 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Tear down the upstream subscription for `key`.
     ///
-    /// Called at most once per `subscribe`, after the grace period elapses with
-    /// the refcount still at zero — or immediately, if the pool's grace is
-    /// [`Duration::ZERO`], or when the pool itself is dropped.
+    /// Called at most once per `subscribe`: on the timer's thread once the
+    /// grace period elapses with the refcount still at zero; inline in the last
+    /// [`Lease`]'s drop if the grace is [`Duration::ZERO`]; or, grace ignored,
+    /// once the [`Pool`] and every `Lease` are gone (see [`Pool`]).
+    ///
+    /// [`Lease`]: crate::Lease
+    /// [`Pool`]: crate::Pool
     ///
     /// # Errors
     ///

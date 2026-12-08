@@ -1,35 +1,16 @@
 [package]
 name = "sublease"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-# Verified locally and in CI by the `msrv` job. 1.80 is the floor actually
-# exercised; nothing in the crate needs anything newer, and `BTreeMap::pop_first`
-# (1.66) is the newest std API used.
+# Built on 1.80 by CI's `msrv` job.
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
 description = "Keyed, reference-counted subscription pool with RAII leases and cancellable, debounced teardown"
 repository = "https://github.com/tatimblin/sublease"
 readme = "README.md"
 keywords = ["subscription", "refcount", "raii", "lease", "debounce"]
-categories = ["asynchronous", "concurrency", "caching"]
-exclude = ["PLAN.md", "EXAMPLES_PLAN.md", "README_PLAN.md", "/.github"]
-
-[features]
-default = []
-# Provides `timer::TokioTimer`. The core is runtime-agnostic and needs no
-# runtime at all; this only supplies an alternative wake-up source.
-tokio = ["dep:tokio"]
-
-[dependencies]
-tokio = { version = "1", optional = true, default-features = false, features = [
-    "rt",
-    "time",
-    "sync",
-    "macros",
-] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+categories = ["concurrency", "data-structures"]
+exclude = ["/.github", "rust-toolchain.toml"]
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -42,3 +23,5 @@ pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 # Too noisy for a crate whose every accessor is a candidate.
 must_use_candidate = "allow"
+# `Default` would be one more public impl to keep forever; `new()` is enough.
+new_without_default = "allow"
